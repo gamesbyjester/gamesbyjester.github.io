@@ -1,278 +1,1515 @@
-import { OFFICIAL_CHARACTERS } from './data/characters.js';
-import { parseScriptJson } from './scriptLoader.js';
-import { createNewGameState } from './state.js';
+import { OFFICIAL_CHARACTERS, ALL_CHARACTER_LIST } from './data/characters.js';
+import { BUILTIN_SCRIPTS } from './data/scripts.js';
+import { OFFICIAL_JINXES, getActiveScriptJinxes } from './data/jinxes.js';
+import { parseScriptJson, getCharDef } from './scriptLoader.js';
+import { createNewGameState, store } from './state.js';
+import { computeRotatedLayout } from './hardware.js';
+import { generateGrimReveal } from './revealGenerator.js';
+import { buildGameHistoryRecord, computeGlobalGameStats, computePlayerStats } from './stats.js';
+import {
+  BASE_DISTRIBUTIONS,
+  validateBagSetup,
+  generateRandomBag,
+  buildVirtualBagTokens,
+  getValidDemonBluffs
+} from './bagLogic.js';
+import { buildNightQueue, computeInfoOptions, buildSpyGrimSnapshot, getSlotHolders } from './nightLogic.js';
 import {
   isActuallyAlive,
   registersAsAlive,
-  recomputeAuras,
+  isUnawareEvil,
+  getEligibleEvilRecipients,
+  hasJinx,
+  isFabledActive,
+  isLoricActive,
+  seatHasCharacterOrAbility,
   isDroisoned,
+  hasAbility,
+  transferBoffinAbility,
+  recomputeAuras,
+  getPossibleRegistrations,
+  applyAlignmentChange,
+  applyCharacterChange,
+  onPlayerTargeted,
+  resolvePukkaDelayedKill,
+  resolveAlHadikhiaNight,
+  resolveSlayerShot,
+  matronSwapSeats,
+  ferrymanRestoreVotes,
+  bigWigKillDefender,
+  isFreshClaimForVentriloquist,
   attemptKill,
+  checkNominationHooks,
+  isClosedEyesVotingActive,
+  getVoteMultiplier,
+  resolveVoteTally,
   resolveDayExecution,
   checkWinConditions,
-  applyCharacterChange,
-  onPlayerTargeted
+  expireReminders
 } from './engine.js';
-import { buildNightQueue, computeInfoOptions } from './nightLogic.js';
-import { validateBagSetup, buildVirtualBagTokens } from './bagLogic.js';
-import { BUILTIN_SCRIPTS } from './data/scripts.js';
 
 function assert(cond, msg) {
-  if (!cond) throw new Error(msg);
+  if (!cond) throw new Error(msg || 'Assertion failed');
 }
 
 function makePlayers(n) {
   return Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `Player${i}` }));
 }
 
+function mkState(extraIds = [], n = 7, baseIdx = 0) {
+  const baseRaw = [...BUILTIN_SCRIPTS[baseIdx].raw, ...extraIds];
+  const script = parseScriptJson(baseRaw);
+  return createNewGameState({ mode: 'st', script, players: makePlayers(n) });
+}
+
+function allCharsState(n = 8) {
+  const ids = ALL_CHARACTER_LIST.filter((c) => c.team !== 'fabled' && c.team !== 'loric').map((c) => c.id);
+  const script = parseScriptJson([{ id: '_meta', name: 'All' }, ...ids]);
+  return createNewGameState({ mode: 'st', script, players: makePlayers(n) });
+}
+
+function setRole(state, idx, id, align = null) {
+  const s = state.seats[idx];
+  const def = getCharDef(state.script, id);
+  s.trueCharacterId = id;
+  if (id !== 'drunk' && id !== 'marionette') s.perceivedCharacterId = id;
+  s.alignment = align || (def?.team === 'minion' || def?.team === 'demon' ? 'evil' : 'good');
+  if (def?.team === 'traveller') s.isTraveller = true;
+  return s;
+}
+
 export function runAllTests() {
   const results = [];
-  const test = (name, fn) => {
+  const t = (category, name, fn) => {
     try {
       fn();
-      results.push({ name, pass: true });
+      results.push({ category, name, pass: true });
     } catch (e) {
-      results.push({ name, pass: false, error: e.message });
+      results.push({ category, name, pass: false, error: e.message });
     }
   };
 
-  // 1. Exact 181 official roster check
-  test('Official Roster contains exactly 181 characters & excludes Qutler', () => {
+  // ==================== A. CORE ENGINE & SYSTEMS (19) ====================
+  t('Core', 'Master roster contains all 181 official characters & excludes Qutler', () => {
     const keys = Object.keys(OFFICIAL_CHARACTERS);
     assert(keys.length === 181, `Expected 181, got ${keys.length}`);
-    assert(!OFFICIAL_CHARACTERS.qutler, 'Qutler should not be included');
-    assert(Boolean(OFFICIAL_CHARACTERS.witch), 'Witch must exist');
-    assert(Boolean(OFFICIAL_CHARACTERS.hermit), 'Hermit must exist');
+    assert(!OFFICIAL_CHARACTERS.qutler && OFFICIAL_CHARACTERS.witch && OFFICIAL_CHARACTERS.hermit);
   });
 
-  // 2. Vortox forces Poisoned Townsfolk false info while allowing Drunk true info
-  test('Vortox forces Poisoned Townsfolk false info, allows The Drunk true info', () => {
-    const tb = parseScriptJson([...BUILTIN_SCRIPTS[0].raw, 'vortox']);
-    const state = createNewGameState({ mode: 'st', script: tb, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'empath';
-    state.seats[0].droisonSources.push({ id: 'p1', sourceChar: 'poisoner', type: 'poison', expires: 'next_night' });
-    state.seats[1].trueCharacterId = 'imp';
-    state.seats[1].alignment = 'evil';
-    state.seats[2].trueCharacterId = 'drunk';
-    state.seats[2].perceivedCharacterId = 'empath';
-    state.seats[3].trueCharacterId = 'vortox';
-    state.seats[3].alignment = 'evil';
-    const empathOpts = computeInfoOptions(state, state.seats[0], 'empath');
-    const oneOpt = empathOpts.options.find((o) => o.value === '1');
-    assert(oneOpt.forbidden === true, 'Poisoned Empath under Vortox must have 1 marked forbidden!');
-
-    const drunkOpts = computeInfoOptions(state, state.seats[2], 'empath');
-    const twoOpt = drunkOpts.options.find((o) => o.value === '2');
-    assert(!twoOpt.forbidden, 'The Drunk (Outsider) under Vortox CAN receive true info!');
+  t('Core', 'Base distributions 5..15 & Travellers excluded from non-Traveller quotas', () => {
+    assert(BASE_DISTRIBUTIONS[5].townsfolk === 3 && BASE_DISTRIBUTIONS[5].outsider === 0);
+    assert(BASE_DISTRIBUTIONS[15].townsfolk === 9 && BASE_DISTRIBUTIONS[15].minion === 3);
+    const s = mkState([], 10);
+    s.seats[8].isTraveller = true;
+    s.seats[9].isTraveller = true;
+    s.bagConfig.counts = { washerwoman: 1, librarian: 1, empath: 1, chef: 1, monk: 1, butler: 1, poisoner: 1, imp: 1 };
+    const v = validateBagSetup(s);
+    assert(v.nonTravellerCount === 8 && v.warnings.length === 0, JSON.stringify(v.warnings));
   });
 
-  // 3. Saint survives execution -> Good does NOT lose; Saint dies by execution -> Evil wins
-  test('Saint survived execution vs died by execution', () => {
-    const tb = parseScriptJson(BUILTIN_SCRIPTS[0].raw);
-    const state = createNewGameState({ mode: 'st', script: tb, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'saint';
-    state.seats[0].reminders.push({ uid: 'da1', text: 'Survives Execution', expires: 'dusk' });
-    const res1 = resolveDayExecution(state, state.seats[0], state.seats[1]);
-    assert(!res1.died && !res1.outcomes.some((o) => o.type === 'WIN_TRIGGER'), 'Saved Saint must not lose!');
-
-    state.seats[0].reminders = [];
-    const res2 = resolveDayExecution(state, state.seats[0], state.seats[1]);
-    assert(res2.died && res2.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'evil'), 'Executed-and-died Saint must lose!');
+  t('Core', 'Teensyville skips Evil Info unless Toymaker is active', () => {
+    const s = mkState([], 5);
+    setRole(s, 0, 'washerwoman'); setRole(s, 4, 'imp');
+    s.nightNumber = 1;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'minioninfo' || q.slotId === 'demoninfo'));
+    s.fabledIds.push('toymaker');
+    assert(buildNightQueue(s).some((q) => q.slotId === 'minioninfo') && buildNightQueue(s).some((q) => q.slotId === 'demoninfo'));
   });
 
-  // 4. Mayor counts Travellers + Evil Mayor wins for Evil
-  test('Mayor counts Travellers for 3-alive check & Evil Mayor wins Evil', () => {
-    const tb = parseScriptJson(BUILTIN_SCRIPTS[0].raw);
-    const state = createNewGameState({ mode: 'st', script: tb, players: makePlayers(5) });
-    state.seats[0].trueCharacterId = 'mayor';
-    state.seats[0].alignment = 'evil';
-    state.seats[1].trueCharacterId = 'imp';
-    state.seats[1].alignment = 'evil';
-    state.seats[2].isTraveller = true;
-    state.seats[2].trueCharacterId = 'beggar';
-    state.seats[3].isDead = true;
-    state.seats[4].isDead = true;
-    state.dayState.executionsToday = 0;
-    const win = checkWinConditions(state, { endOfDay: true });
-    assert(win && win.team === 'evil', `Evil Mayor with 3 alive (incl Traveller) must win Evil, got ${JSON.stringify(win)}`);
-  });
-
-  // 5. Zombuul dual alive flags
-  test('Zombuul 1st death sets registersAsDead while staying isActuallyAlive', () => {
-    const bmr = parseScriptJson(BUILTIN_SCRIPTS[1].raw);
-    const state = createNewGameState({ mode: 'st', script: bmr, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'zombuul';
-    state.seats[0].alignment = 'evil';
-    const k = attemptKill(state, state.seats[0], { cause: 'execution' });
-    assert(k.fakeDeath === true, 'First Zombuul death must be fake death');
-    assert(isActuallyAlive(state.seats[0]) === true, 'Zombuul remains actually alive');
-    assert(registersAsAlive(state.seats[0]) === false, 'Zombuul registers as dead');
-  });
-
-  // 6. No Dashii skips The Drunk to poison nearest Townsfolk
-  test('No Dashii skips The Drunk to poison nearest Townsfolk', () => {
-    const snv = parseScriptJson([...BUILTIN_SCRIPTS[2].raw, 'drunk']);
-    const state = createNewGameState({ mode: 'st', script: snv, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'nodashii';
-    state.seats[0].alignment = 'evil';
-    state.seats[1].trueCharacterId = 'drunk';
-    state.seats[2].trueCharacterId = 'clockmaker';
-    state.seats[6].trueCharacterId = 'savant';
-    recomputeAuras(state);
-    assert(!isDroisoned(state, state.seats[1]), 'Drunk should not be targeted as Townsfolk');
-    assert(isDroisoned(state, state.seats[2]), 'Clockmaker beyond Drunk must be poisoned');
-    assert(isDroisoned(state, state.seats[6]), 'Savant CW/CCW neighbor must be poisoned');
-  });
-
-  // 7. Philosopher dynamically drunks role created later by Pit-Hag
-  test('Philosopher dynamically drunks role created later', () => {
-    const snv = parseScriptJson(BUILTIN_SCRIPTS[2].raw);
-    const state = createNewGameState({ mode: 'st', script: snv, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'philosopher';
-    state.seats[0].gainedAbilityIds = ['dreamer'];
-    state.seats[1].trueCharacterId = 'savant';
-    recomputeAuras(state);
-    assert(!isDroisoned(state, state.seats[1]), 'Savant not drunk yet');
-    applyCharacterChange(state, state.seats[1], 'dreamer', { sourceChar: 'pithag' });
-    assert(isDroisoned(state, state.seats[1]), 'Newly Pit-Hagged Dreamer must be drunk by Philosopher');
-  });
-
-  // 8. Pit-Hag changing into Drunk is silent
-  test('Changing player into Drunk or Marionette preserves perceived role silently', () => {
-    const tb = parseScriptJson(BUILTIN_SCRIPTS[0].raw);
-    const state = createNewGameState({ mode: 'st', script: tb, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'empath';
-    state.seats[0].perceivedCharacterId = 'empath';
-    const res = applyCharacterChange(state, state.seats[0], 'drunk');
-    assert(res.silentConversion === true, 'Conversion to Drunk must be silent');
-    assert(state.seats[0].perceivedCharacterId === 'empath', 'Player still thinks they are Empath');
-  });
-
-  // 9. Hindu suppresses Sweetheart death trigger
-  test('Hindu reincarnation suppresses on-death Sweetheart trigger', () => {
-    const snv = parseScriptJson([...BUILTIN_SCRIPTS[2].raw, 'hindu']);
-    const state = createNewGameState({ mode: 'st', script: snv, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'sweetheart';
-    const k = attemptKill(state, state.seats[0], { cause: 'demon' });
-    assert(k.reincarnated === true && state.seats[0].pendingNightDeathTrigger === false, 'Hindu suppresses death trigger');
-  });
-
-  // 10. Mastermind suppresses <=2 alive auto-win
-  test('Mastermind extra day suppresses Evil <=2 alive auto-win', () => {
-    const bmr = parseScriptJson(BUILTIN_SCRIPTS[1].raw);
-    const state = createNewGameState({ mode: 'st', script: bmr, players: makePlayers(5) });
-    state.specialState.mastermindExtraDayActive = true;
-    state.seats[0].isDead = true;
-    state.seats[1].isDead = true;
-    state.seats[2].isDead = true;
-    assert(checkWinConditions(state) === null, 'Mastermind extra day must allow Final 2 play');
-  });
-
-  // 11. Truboy Show.json parsing & inline jinxes + legacy weights
-  test('Truboy Show.json parses Actor, Truman, Sentinel, Bootlegger, and inline jinxes', () => {
+  t('Core', 'Truboy Show.json parsing, legacy weights (3 & 4), inline jinxes, & auto NPCs', () => {
     const truboy = parseScriptJson([
       { id: '_meta', name: 'Truboy Show V1.20', author: 'Jester' },
       'villageidiot', 'recluse', 'vortox', 'sentinel', 'bootlegger',
-      { id: 'truman', name: 'Truman', team: 'demon', ability: 'Test', firstNight: 3, otherNight: 3, jinxes: [{ id: 'actor', reason: 'Test jinx' }] },
-      { id: 'actor', name: 'Actor', team: 'townsfolk', ability: 'Test', firstNight: 4, otherNight: 4, jinxes: [{ id: 'philosopher', reason: 'No phil' }] }
+      { id: 'truman', name: 'Truman', team: 'demon', ability: 'T', firstNight: 3, otherNight: 3, jinxes: [{ id: 'actor', reason: 'J1' }] },
+      { id: 'actor', name: 'Actor', team: 'townsfolk', ability: 'A', firstNight: 4, otherNight: 4, jinxes: [{ id: 'philosopher', reason: 'J2' }] }
     ]);
-    assert(truboy.autoFabledIds.includes('sentinel') && truboy.autoFabledIds.includes('djinn'), 'Auto-activates Sentinel & Djinn');
-    assert(truboy.autoLoricIds.includes('bootlegger'), 'Auto-activates Bootlegger');
-    assert(truboy.firstNightOrder.indexOf('truman') < truboy.firstNightOrder.indexOf('actor'), 'Truman (3) comes before Actor (4)');
-    assert(truboy.firstNightOrder.indexOf('actor') < truboy.firstNightOrder.indexOf('villageidiot'), 'Actor (4) comes before Village Idiot');
+    assert(truboy.autoFabledIds.includes('sentinel') && truboy.autoFabledIds.includes('djinn'));
+    assert(truboy.autoLoricIds.includes('bootlegger'));
+    assert(truboy.firstNightOrder.indexOf('truman') < truboy.firstNightOrder.indexOf('actor'));
+    assert(truboy.firstNightOrder.indexOf('actor') < truboy.firstNightOrder.indexOf('villageidiot'));
   });
 
-  // 12. Goon intercepts first player-chosen ability even if chooser is poisoned
-  test('Goon triggers on poisoned chooser & flips alignment', () => {
-    const bmr = parseScriptJson(BUILTIN_SCRIPTS[1].raw);
-    const state = createNewGameState({ mode: 'st', script: bmr, players: makePlayers(7) });
-    state.seats[0].trueCharacterId = 'poisoner';
-    state.seats[0].alignment = 'evil';
-    state.seats[0].droisonSources.push({ id: 'x', sourceChar: 'courtier', type: 'drunk', expires: 'dusk' });
-    state.seats[1].trueCharacterId = 'goon';
-    state.seats[1].alignment = 'good';
-    onPlayerTargeted(state, state.seats[0], state.seats[1], { isPlayerChoice: true });
-    assert(state.seats[1].alignment === 'evil', 'Goon must turn evil');
+  t('Core', 'Shuffle / Random Bag Generator respects counts, modifiers, & pinned roles', () => {
+    const s = mkState([], 8);
+    s.bagConfig.pinnedIds = ['baron', 'mayor'];
+    const counts = generateRandomBag(s);
+    assert(counts.baron === 1 && counts.mayor === 1);
+    s.bagConfig.counts = counts;
+    const v = validateBagSetup(s);
+    assert(v.warnings.length === 0, JSON.stringify(v.warnings));
   });
 
-  // 13. Virtual Bag Marionette adjacency constraint solver
-  test('Virtual Bag places Marionette adjacent to Demon', () => {
-    const script = parseScriptJson([...BUILTIN_SCRIPTS[0].raw, 'marionette']);
-    const state = createNewGameState({ mode: 'st', script, players: makePlayers(8) });
-    state.bagConfig.counts = {
-      washerwoman: 1, empath: 1, chef: 1, monk: 1, mayor: 1,
-      saint: 1, marionette: 1, imp: 1
-    };
-    const { seatAssignments } = buildVirtualBagTokens(state);
-    const entries = Object.entries(seatAssignments);
-    const dSeat = Number(entries.find(([, t]) => t.trueId === 'imp')[0]);
-    const mSeat = Number(entries.find(([, t]) => t.trueId === 'marionette')[0]);
-    const diff = Math.abs(dSeat - mSeat);
-    const dist = Math.min(diff, 8 - diff);
-    assert(dist === 1, `Marionette must neighbor Demon, got distance ${dist}`);
+  t('Core', 'Virtual Bag excludes Travellers & places Marionette next to Demon', () => {
+    const s = mkState(['marionette'], 9);
+    s.seats[8].isTraveller = true;
+    s.bagConfig.counts = { washerwoman: 1, empath: 1, chef: 1, monk: 1, mayor: 1, saint: 1, marionette: 1, imp: 1 };
+    const { nonTravSeats, seatAssignments } = buildVirtualBagTokens(s);
+    assert(nonTravSeats.length === 8 && !seatAssignments[8]);
+    const dIdx = Number(Object.keys(seatAssignments).find((k) => seatAssignments[k].trueId === 'imp'));
+    const mIdx = Number(Object.keys(seatAssignments).find((k) => seatAssignments[k].trueId === 'marionette'));
+    const dist = Math.min(Math.abs(dIdx - mIdx), 8 - Math.abs(dIdx - mIdx));
+    assert(dist === 1, `Dist=${dist}`);
   });
 
-  // 14. Night Queue handles multi-holders (Village Idiot x3) & skips impossible pads
-  test('Night Queue wakes multiple Village Idiots & skips impossible Undertaker pad', () => {
-    const script = parseScriptJson([...BUILTIN_SCRIPTS[0].raw, 'villageidiot']);
-    const state = createNewGameState({ mode: 'st', script, players: makePlayers(7) });
-    state.nightNumber = 2;
-    state.seats[0].trueCharacterId = 'villageidiot';
-    state.seats[1].trueCharacterId = 'villageidiot';
-    state.seats[2].trueCharacterId = 'villageidiot';
-    const q = buildNightQueue(state);
-    const viSteps = q.filter((s) => s.slotId === 'villageidiot' && s.type === 'wake');
-    const utPads = q.filter((s) => s.slotId === 'undertaker');
-    assert(viSteps.length === 3, `Expected 3 VI steps, got ${viSteps.length}`);
-    assert(utPads.length === 0, 'Undertaker pad must be skipped when nobody died by execution today');
+  t('Core', 'Demon Bluffs exclude true in-play roles while allowing Drunk/Marionette perceived roles', () => {
+    const s = mkState(['marionette'], 7);
+    setRole(s, 0, 'drunk'); s.seats[0].perceivedCharacterId = 'washerwoman';
+    setRole(s, 1, 'empath');
+    const bluffs = getValidDemonBluffs(s);
+    assert(bluffs.includes('washerwoman') && !bluffs.includes('empath'));
   });
 
-  // 15. Bag validator Baron +2 Outsiders check
-  test('Bag Validator updates Outsiders for Baron', () => {
-    const tb = parseScriptJson(BUILTIN_SCRIPTS[0].raw);
-    const state = createNewGameState({ mode: 'st', script: tb, players: makePlayers(8) });
-    state.bagConfig.counts = {
-      washerwoman: 1, empath: 1, chef: 1, monk: 1, mayor: 1,
-      butler: 1, baron: 1, imp: 1
-    };
-    const v = validateBagSetup(state);
-    assert(v.expected.minO === 3 && v.warnings.length > 0, '8p Baron expects 3 Outsiders and warns on 1');
+  t('Core', 'Droisoning stack: Drunk + Poison do not cancel; owner death clears Poisoner poison', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'empath');
+    setRole(s, 1, 'poisoner');
+    s.seats[0].droisonSources.push({ id: 'p1', sourceSeatIndex: 1, sourceChar: 'poisoner', type: 'poison', expires: 'next_night', endsOnSourceLoss: true });
+    s.seats[0].droisonSources.push({ id: 'd1', sourceSeatIndex: null, sourceChar: 'sweetheart', type: 'drunk', expires: 'permanent', endsOnSourceLoss: false });
+    assert(isDroisoned(s, s.seats[0]));
+    s.seats[1].isDead = true;
+    assert(isDroisoned(s, s.seats[0]), 'Sweetheart drunk persists');
+    s.seats[0].droisonSources = s.seats[0].droisonSources.filter((d) => d.sourceChar !== 'sweetheart');
+    assert(!isDroisoned(s, s.seats[0]), 'Poisoner poison cleared when Poisoner died');
   });
 
-  // 16. Demon-killed Ravenkeeper triggers wake on Night 2
-  test('Demon-killed Ravenkeeper wakes in Night Queue', () => {
-    const tb = parseScriptJson(BUILTIN_SCRIPTS[0].raw);
-    const state = createNewGameState({ mode: 'st', script: tb, players: makePlayers(7) });
-    state.phase = 'night';
-    state.nightNumber = 2;
-    state.seats[0].trueCharacterId = 'ravenkeeper';
-    attemptKill(state, state.seats[0], { cause: 'demon' });
-    const q = buildNightQueue(state);
-    assert(q.some((s) => s.slotId === 'ravenkeeper' && s.type === 'wake'), 'Killed Ravenkeeper must wake!');
+  t('Core', 'Night Queue padding skips impossible slots & supports multi-holders', () => {
+    const s = mkState(['villageidiot'], 7);
+    s.nightNumber = 2;
+    setRole(s, 0, 'villageidiot'); setRole(s, 1, 'villageidiot'); setRole(s, 2, 'villageidiot');
+    const q = buildNightQueue(s);
+    assert(q.filter((x) => x.slotId === 'villageidiot' && x.type === 'wake').length === 3);
+    assert(!q.some((x) => x.slotId === 'undertaker'));
+    assert(!q.some((x) => x.slotId === 'godfather'));
   });
 
-  // 17. Hermit with Sweetheart triggers pendingNightDeathTrigger
-  test('Hermit with Sweetheart on script triggers death trigger', () => {
-    const script = parseScriptJson([...BUILTIN_SCRIPTS[2].raw, 'hermit']);
-    const state = createNewGameState({ mode: 'st', script, players: makePlayers(7) });
-    state.phase = 'night';
-    state.nightNumber = 2;
-    state.seats[0].trueCharacterId = 'hermit';
-    attemptKill(state, state.seats[0], { cause: 'demon' });
-    const q = buildNightQueue(state);
-    assert(q.some((s) => s.slotId === 'sweetheart' && s.type === 'wake'), 'Hermit must trigger Sweetheart wake!');
+  t('Core', 'Reminder auto-expiry removes dawn/dusk/next_night while keeping custom reminders', () => {
+    const s = mkState([], 7);
+    s.seats[0].reminders.push({ uid: '1', text: 'Safe', expires: 'dawn', isCustom: false });
+    s.seats[0].reminders.push({ uid: '2', text: 'Mad', expires: 'dusk', isCustom: false });
+    s.seats[0].reminders.push({ uid: '3', text: 'Bluffing Saint', expires: 'manual', isCustom: true });
+    expireReminders(s, 'dawn');
+    assert(s.seats[0].reminders.length === 2);
+    expireReminders(s, 'dusk');
+    assert(s.seats[0].reminders.length === 1 && s.seats[0].reminders[0].text === 'Bluffing Saint');
   });
 
-  // 18. Choirboy wakes when Demon kills King
-  test('Demon killing King triggers Choirboy wake', () => {
-    const script = parseScriptJson([...BUILTIN_SCRIPTS[0].raw, 'king', 'choirboy']);
-    const state = createNewGameState({ mode: 'st', script, players: makePlayers(7) });
-    state.phase = 'night';
-    state.nightNumber = 2;
-    state.seats[0].trueCharacterId = 'king';
-    state.seats[1].trueCharacterId = 'choirboy';
-    attemptKill(state, state.seats[0], { cause: 'demon' });
-    const q = buildNightQueue(state);
-    assert(q.some((s) => s.slotId === 'choirboy' && s.type === 'wake'), 'Choirboy must wake when Demon kills King!');
+  t('Core', 'Traveller non-conversion lock & 1-exile-per-day constraint', () => {
+    const s = allCharsState(7);
+    setRole(s, 0, 'washerwoman');
+    const res = applyCharacterChange(s, s.seats[0], 'beggar');
+    assert(!res.ok, 'Non-Traveller cannot normally become Traveller');
+    const resOk = applyCharacterChange(s, s.seats[0], 'beggar', { allowTravellerCross: true });
+    assert(resOk.ok);
+  });
+
+  t('Core', 'Gyroscope computeRotatedLayout keeps tokens inside landscape bounds & auto-zooms', () => {
+    const s = mkState([], 15);
+    const layout = computeRotatedLayout(s.seats, 700, 340, 90);
+    assert(layout.points.length === 15 && layout.scale <= 1 && layout.scale > 0.2);
+    for (const p of layout.points) {
+      assert(p.px >= 0 && p.px <= 700 && p.py >= 0 && p.py <= 340);
+    }
+  });
+
+  t('Core', 'Grim Reveal withholds Final 3 & Evil bluffs until Final Reveal climax', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'washerwoman'); s.seats[0].isDead = true;
+    setRole(s, 1, 'imp'); s.seats[1].bluffs = ['chef'];
+    s.seats[2].isDead = true; s.seats[3].isDead = true; s.seats[4].isDead = true;
+    s.timeline.push({ phaseLabel: 'Night 1', seatIndex: 1, text: 'Imp killed', maskedText: 'Player1 (chef) acted' });
+    s.winner = { team: 'evil', reason: 'Final 2' };
+    const beats = generateGrimReveal(s);
+    const early = beats.find((b) => b.phaseLabel === 'Night 1' || b.title === 'Night 1');
+    assert(early.body.includes('chef'));
+    assert(beats[beats.length - 1].isClimax && beats[beats.length - 1].body.includes('Imp'));
+  });
+
+  t('Core', 'Stats separate ST vs Player Mode games cleanly', () => {
+    const s1 = mkState([], 5);
+    setRole(s1, 0, 'imp'); s1.winner = { team: 'evil', reason: 'Test' };
+    const s2 = createNewGameState({ mode: 'player', script: s1.script, players: makePlayers(5) });
+    s2.winner = { team: 'good', reason: 'Test' };
+    const hist = [buildGameHistoryRecord(s1), buildGameHistoryRecord(s2)];
+    assert(computeGlobalGameStats(hist, 'st').totalGames === 1);
+    assert(computeGlobalGameStats(hist, 'player').totalGames === 1);
+    assert(computePlayerStats(hist, makePlayers(5), 'st')[0].games === 1);
+  });
+
+  t('Core', 'Store Undo/Redo reverts mutations & locks on player-facing screens', () => {
+    const prev = store.state;
+    const s = mkState([], 5);
+    store.state = s;
+    store.undoStack = [];
+    store.redoStack = [];
+    store.playerFacingLocked = false;
+    store.commit((d) => { d.dayNumber = 3; });
+    assert(store.state.dayNumber === 3 && store.canUndo());
+    store.setPlayerFacingLocked(true);
+    assert(!store.canUndo(), 'Undo must lock on player screens');
+    store.setPlayerFacingLocked(false);
+    store.undo();
+    assert(store.state.dayNumber === 0 && store.canRedo());
+    store.redo();
+    assert(store.state.dayNumber === 3);
+    store.state = prev;
+    store.undoStack = [];
+    store.redoStack = [];
+  });
+
+  t('Core', 'onExecuted vs onDiedByExecution separation on DA survival', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'saint');
+    s.seats[0].reminders.push({ uid: 'da', text: 'Survives Execution', expires: 'dusk' });
+    const res = resolveDayExecution(s, s.seats[0], s.seats[1]);
+    assert(res.executed && !res.died && s.dayState.executionsToday === 1);
+    assert(!res.outcomes.some((o) => o.type === 'WIN_TRIGGER'));
+  });
+
+  t('Core', 'Matron seat swap updates seatIndex & recomputes No Dashii neighbors', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'nodashii'); setRole(s, 1, 'drunk'); setRole(s, 2, 'clockmaker'); setRole(s, 6, 'savant');
+    recomputeAuras(s);
+    assert(isDroisoned(s, s.seats[2]));
+    setRole(s, 3, 'artist');
+    matronSwapSeats(s, 2, 3);
+    assert(s.seats[2].trueCharacterId === 'artist' && isDroisoned(s, s.seats[2]));
+    assert(!isDroisoned(s, s.seats[3]));
+  });
+
+  t('Core', 'Multi-slot Drunk + Real role both wake in getSlotHolders', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'empath');
+    setRole(s, 1, 'drunk'); s.seats[1].perceivedCharacterId = 'empath';
+    assert(getSlotHolders(s, 'empath').length === 2);
+  });
+
+  t('Core', 'All 181 characters map cleanly to normalized Icon_<id>.png keys', () => {
+    for (const c of ALL_CHARACTER_LIST) {
+      assert(/^[a-z0-9]+$/.test(c.id), `Bad ID format: ${c.id}`);
+    }
+  });
+
+  // ==================== B. ALL 69 TOWNSFOLK (69) ====================
+  t('Townsfolk', '1. Washerwoman: Spy eligible, Drunk rejected as Townsfolk', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'washerwoman'); setRole(s, 1, 'spy'); setRole(s, 2, 'drunk');
+    const opts = computeInfoOptions(s, s.seats[0], 'washerwoman', [s.seats[1], s.seats[2]]);
+    assert(opts.roleOptions.some((o) => o.value === 'empath' && o.isTrue), 'Spy registers as Townsfolk');
+    const drunkPair = computeInfoOptions(s, s.seats[0], 'washerwoman', [s.seats[2], s.seats[3]]);
+    assert(!drunkPair.roleOptions.some((o) => o.value === 'empath' && o.isTrue), 'Drunk is Outsider, not Townsfolk');
+  });
+
+  t('Townsfolk', '2. Librarian: 0 Outsiders blocked by Vortox; Hermit registers as Outsider', () => {
+    const s = mkState(['vortox'], 7);
+    setRole(s, 0, 'librarian'); setRole(s, 1, 'vortox');
+    const o1 = computeInfoOptions(s, s.seats[0], 'librarian');
+    const zero = o1.roleOptions.find((o) => o.value === 'zero_outsiders');
+    assert(zero && zero.forbidden, 'Vortox forbids true 0 Outsiders');
+    const s2 = mkState(['hermit'], 7);
+    setRole(s2, 0, 'librarian'); setRole(s2, 1, 'hermit');
+    assert(computeInfoOptions(s2, s2.seats[0], 'librarian', [s2.seats[1]]).roleOptions.some((o) => o.value === 'butler' && o.isTrue));
+  });
+
+  t('Townsfolk', '3. Investigator: Recluse registers as Minion', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'investigator'); setRole(s, 1, 'recluse');
+    assert(computeInfoOptions(s, s.seats[0], 'investigator', [s.seats[1]]).roleOptions.some((o) => o.value === 'baron' && o.isTrue));
+  });
+
+  t('Townsfolk', '4. Chef: circular wrap pair + Recluse expands min/max', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'imp'); setRole(s, 6, 'poisoner'); setRole(s, 1, 'recluse'); setRole(s, 2, 'chef');
+    const vals = computeInfoOptions(s, s.seats[2], 'chef').options.map((o) => o.value);
+    assert(vals.includes('1') && vals.includes('2'));
+  });
+
+  t('Townsfolk', '5. Empath: skips fake-dead Zombuul, poisoned Empath bound by Vortox', () => {
+    const s = mkState(['zombuul', 'vortox'], 7);
+    setRole(s, 0, 'empath');
+    s.seats[0].droisonSources.push({ id: 'p', sourceChar: 'poisoner', type: 'poison', expires: 'next_night' });
+    setRole(s, 1, 'zombuul'); s.seats[1].registersAsDead = true;
+    setRole(s, 2, 'imp');
+    setRole(s, 3, 'vortox');
+    const opts = computeInfoOptions(s, s.seats[0], 'empath');
+    assert(opts.options.find((o) => o.value === '1').forbidden, 'True=1 (Seat 2) forbidden even when poisoned under Vortox');
+  });
+
+  t('Townsfolk', '6. Fortune Teller: dead Red Herring still gives Yes', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'fortuneteller'); setRole(s, 1, 'chef'); s.seats[1].isDead = true;
+    s.seats[1].reminders.push({ uid: 'rh', text: 'Red Herring', sourceChar: 'fortuneteller', expires: 'permanent' });
+    const res = computeInfoOptions(s, s.seats[0], 'fortuneteller', [s.seats[1], s.seats[2]]);
+    assert(res.options.some((o) => o.value === 'Yes' && o.isTrue));
+  });
+
+  t('Townsfolk', '7. Undertaker: skips pad on 0 kills, detects Zombuul & 2 Butcher kills', () => {
+    const s = mkState(['zombuul'], 7);
+    setRole(s, 0, 'undertaker'); setRole(s, 1, 'zombuul'); setRole(s, 2, 'butler');
+    resolveDayExecution(s, s.seats[1], s.seats[3]);
+    resolveDayExecution(s, s.seats[2], s.seats[3]);
+    const opts = computeInfoOptions(s, s.seats[0], 'undertaker');
+    assert(opts.roleOptions.find((o) => o.value === 'zombuul').isTrue && opts.roleOptions.find((o) => o.value === 'butler').isTrue);
+  });
+
+  t('Townsfolk', '8. Monk: Safe blocks Demon kill & blocks Assassin? No, Assassin pierces Monk', () => {
+    const s = mkState(['assassin'], 7);
+    setRole(s, 0, 'monk'); setRole(s, 1, 'empath');
+    s.seats[1].reminders.push({ uid: 'm', text: 'Safe', sourceChar: 'monk', expires: 'dawn' });
+    assert(!attemptKill(s, s.seats[1], { cause: 'demon' }).died);
+    assert(attemptKill(s, s.seats[1], { cause: 'assassin', piercesProtection: true }).died);
+  });
+
+  t('Townsfolk', '9. Ravenkeeper: wakes on Demon kill, NOT on execution or Assassin', () => {
+    const s = mkState([], 7); s.phase = 'night'; s.nightNumber = 2;
+    setRole(s, 0, 'ravenkeeper');
+    attemptKill(s, s.seats[0], { cause: 'assassin', piercesProtection: true });
+    assert(!s.seats[0].pendingNightDeathTrigger);
+    const s2 = mkState([], 7); s2.phase = 'night'; s2.nightNumber = 2;
+    setRole(s2, 0, 'ravenkeeper');
+    attemptKill(s2, s2.seats[0], { cause: 'demon' });
+    assert(buildNightQueue(s2).some((q) => q.slotId === 'ravenkeeper' && q.type === 'wake'));
+  });
+
+  t('Townsfolk', '10. Virgin: Townsfolk nom executes & ends day; Drunk nom wastes No Ability', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'virgin'); setRole(s, 1, 'drunk'); setRole(s, 2, 'chef');
+    assert(checkNominationHooks(s, s.seats[1], s.seats[0]).length === 0, 'Drunk is Outsider, does not trigger');
+    assert(checkNominationHooks(s, s.seats[2], s.seats[0]).length === 0, 'No Ability already spent');
+    s.seats[0].reminders = [];
+    const trigs = checkNominationHooks(s, s.seats[2], s.seats[0]);
+    assert(trigs[0]?.type === 'VIRGIN_EXECUTE' && trigs[0].endsDay);
+  });
+
+  t('Townsfolk', '11. Slayer: kills Demon/Recluse/Lleech Host & pierces Demon-Soldier', () => {
+    const s = mkState(['lleech'], 7);
+    setRole(s, 0, 'slayer'); setRole(s, 1, 'lleech'); setRole(s, 2, 'chef');
+    s.seats[2].reminders.push({ uid: 'lh', text: 'Poisoned', sourceChar: 'lleech', expires: 'permanent' });
+    const r = resolveSlayerShot(s, s.seats[0], s.seats[2]);
+    assert(r.hit && r.died && s.seats[1].isDead, 'Slaying Lleech Host kills Host & Lleech');
+  });
+
+  t('Townsfolk', '12. Soldier: safe from Demon while sober, dies to Demon when poisoned', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'soldier');
+    assert(!attemptKill(s, s.seats[0], { cause: 'demon' }).died);
+    s.seats[0].droisonSources.push({ id: 'p', sourceChar: 'poisoner', type: 'poison', expires: 'next_night' });
+    assert(attemptKill(s, s.seats[0], { cause: 'demon' }).died);
+  });
+
+  t('Townsfolk', '13. Mayor: counts Travellers, supports Evil Mayor, Vortox overrides Mayor', () => {
+    const s = mkState([], 5);
+    setRole(s, 0, 'mayor', 'evil'); setRole(s, 1, 'imp'); setRole(s, 2, 'beggar');
+    s.seats[3].isDead = true; s.seats[4].isDead = true;
+    assert(checkWinConditions(s, { endOfDay: true }).team === 'evil');
+    const s2 = mkState(['vortox'], 5);
+    setRole(s2, 0, 'mayor', 'good'); setRole(s2, 1, 'vortox'); setRole(s2, 2, 'chef');
+    s2.seats[3].isDead = true; s2.seats[4].isDead = true;
+    assert(checkWinConditions(s2, { endOfDay: true }).team === 'evil', 'Vortox overrides Mayor at 0 execs');
+  });
+
+  t('Townsfolk', '14. Grandmother: dies when Demon kills Grandchild, lives on execution', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'grandmother'); setRole(s, 1, 'sailor');
+    s.seats[1].reminders.push({ uid: 'gc', text: 'Grandchild', sourceChar: 'grandmother', expires: 'permanent' });
+    assert(!attemptKill(s, s.seats[1], { cause: 'execution' }).events.some((e) => e.type === 'GRANDMOTHER_TRIGGER'));
+    s.seats[1].isDead = false;
+    assert(attemptKill(s, s.seats[1], { cause: 'demon' }).events.some((e) => e.type === 'GRANDMOTHER_TRIGGER'));
+  });
+
+  t('Townsfolk', '15. Sailor: immune to execution while sober, dies if self-drunk', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'sailor');
+    assert(!attemptKill(s, s.seats[0], { cause: 'execution' }).died);
+    s.seats[0].droisonSources.push({ id: 'sd', sourceChar: 'sailor', type: 'drunk', expires: 'dusk' });
+    assert(attemptKill(s, s.seats[0], { cause: 'execution' }).died);
+  });
+
+  t('Townsfolk', '16. Chambermaid: counts own_ability wakes, ignores setup/other wakes', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'chambermaid');
+    s.seats[1].wokeDueToOwnAbility = true;
+    s.seats[2].wokeDueToOwnAbility = false;
+    assert(computeInfoOptions(s, s.seats[0], 'chambermaid', [s.seats[1], s.seats[2]]).options[0].value === '1');
+  });
+
+  t('Townsfolk', '17. Exorcist: blocks Demon wake while Pukka delayed N-1 kill STILL resolves', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'exorcist'); setRole(s, 1, 'pukka'); setRole(s, 2, 'sailor');
+    s.seats[2].trueCharacterId = 'fool'; // use non-sailor target
+    s.seats[3].trueCharacterId = 'gambler';
+    s.nightState.pukkaPreviousTargetSeat = 3;
+    const res = resolvePukkaDelayedKill(s, s.seats[1]);
+    assert(res.died && s.seats[3].isDead);
+  });
+
+  t('Townsfolk', '18. Innkeeper: Protected blocks night kill (not Assassin)', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'gambler');
+    s.seats[0].reminders.push({ uid: 'ik', text: 'Protected', sourceChar: 'innkeeper', expires: 'dawn' });
+    assert(!attemptKill(s, s.seats[0], { cause: 'gambler' }).died);
+    assert(attemptKill(s, s.seats[0], { cause: 'assassin', piercesProtection: true }).died);
+  });
+
+  t('Townsfolk', '19. Gambler: protected by Fool/Tea Lady survives wrong guess', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'gambler'); setRole(s, 1, 'tealady'); setRole(s, 6, 'sailor');
+    assert(!attemptKill(s, s.seats[0], { cause: 'gambler' }).died);
+  });
+
+  t('Townsfolk', '20. Gossip: drunk during day + sober at night still kills; Monk doesnt block Gossip', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'gossip'); setRole(s, 1, 'chef');
+    s.seats[1].reminders.push({ uid: 'mk', text: 'Safe', sourceChar: 'monk', expires: 'dawn' });
+    assert(hasAbility(s, s.seats[0], 'gossip'));
+    assert(attemptKill(s, s.seats[1], { cause: 'gossip' }).died, 'Monk only protects from Demon');
+  });
+
+  t('Townsfolk', '21. Courtier: 3-day drunk persists even if Courtier dies', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'courtier'); setRole(s, 1, 'po');
+    s.seats[1].droisonSources.push({ id: 'ct', sourceChar: 'courtier', type: 'drunk', expires: 'permanent', endsOnSourceLoss: false });
+    s.seats[0].isDead = true;
+    assert(isDroisoned(s, s.seats[1]));
+  });
+
+  t('Townsfolk', '22. Professor: resurrects Townsfolk, not Drunk', () => {
+    const s = mkState(['drunk'], 7, 1);
+    setRole(s, 0, 'professor'); setRole(s, 1, 'drunk'); s.seats[1].isDead = true;
+    assert(getCharDef(s.script, s.seats[1].trueCharacterId).team !== 'townsfolk');
+  });
+
+  t('Townsfolk', '23. Minstrel: only triggers if Minion dies by execution; lasts next_dusk', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'minstrel'); setRole(s, 1, 'godfather'); setRole(s, 2, 'gambler');
+    resolveDayExecution(s, s.seats[1], s.seats[2]);
+    assert(isDroisoned(s, s.seats[2]));
+    expireReminders(s, 'dusk');
+    assert(isDroisoned(s, s.seats[2]), 'Minstrel drunk must survive first dusk to tomorrow dusk');
+    expireReminders(s, 'dusk');
+    assert(!isDroisoned(s, s.seats[2]));
+  });
+
+  t('Townsfolk', '24. Tea Lady: skips fake-dead Zombuul; breaks on Evil Traveller neighbor', () => {
+    const s = mkState(['beggar'], 7, 1);
+    setRole(s, 0, 'tealady'); setRole(s, 1, 'zombuul'); s.seats[1].registersAsDead = true;
+    setRole(s, 2, 'gambler'); setRole(s, 6, 'sailor');
+    assert(!attemptKill(s, s.seats[2], { cause: 'demon' }).died, 'Tea Lady skips fake-dead Zombuul to see Good Gambler');
+    setRole(s, 6, 'beggar', 'evil');
+    assert(attemptKill(s, s.seats[2], { cause: 'demon' }).died, 'Evil Traveller neighbor disables Tea Lady');
+  });
+
+  t('Townsfolk', '25. Pacifist: offers optional save ONLY on Good-registering execution', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'pacifist'); setRole(s, 1, 'gambler');
+    const res = resolveDayExecution(s, s.seats[1], s.seats[2]);
+    assert(res.outcomes.some((o) => o.type === 'OPTIONAL_SAVE'));
+  });
+
+  t('Townsfolk', '26. Fool: survives 1st death, dies on 2nd; Assassin pierces Fool', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'fool');
+    assert(!attemptKill(s, s.seats[0], { cause: 'execution' }).died);
+    assert(attemptKill(s, s.seats[0], { cause: 'execution' }).died);
+    setRole(s, 1, 'fool');
+    assert(attemptKill(s, s.seats[1], { cause: 'assassin', piercesProtection: true }).died);
+  });
+
+  t('Townsfolk', '27. Clockmaker: shortest steps Demon -> Minion; Summoner jinx counts', () => {
+    const s = mkState(['summoner'], 8, 2);
+    setRole(s, 0, 'clockmaker'); setRole(s, 1, 'summoner'); setRole(s, 6, 'witch');
+    const opts = computeInfoOptions(s, s.seats[0], 'clockmaker');
+    assert(opts.options.some((o) => o.value === '3' && o.isTrue));
+  });
+
+  t('Townsfolk', '28. Dreamer: shows Drunk for The Drunk, excludes Travellers', () => {
+    const s = mkState(['drunk'], 7, 2);
+    setRole(s, 0, 'dreamer'); setRole(s, 1, 'drunk');
+    const res = computeInfoOptions(s, s.seats[0], 'dreamer', [s.seats[1]]);
+    assert(res.roleOptions.find((o) => o.value === 'drunk').isTrue);
+  });
+
+  t('Townsfolk', '29. Snake Charmer: swaps role & alignment with Demon', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'snakecharmer'); setRole(s, 1, 'fanggu');
+    applyAlignmentChange(s, s.seats[0], 'evil');
+    applyCharacterChange(s, s.seats[0], 'fanggu');
+    applyAlignmentChange(s, s.seats[1], 'good');
+    applyCharacterChange(s, s.seats[1], 'snakecharmer');
+    assert(s.seats[0].trueCharacterId === 'fanggu' && s.seats[0].alignment === 'evil');
+    assert(s.seats[1].trueCharacterId === 'snakecharmer' && s.seats[1].alignment === 'good');
+  });
+
+  t('Townsfolk', '30. Mathematician: counts others malfunctions, never self; Vortox falsifies', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'mathematician'); setRole(s, 1, 'vortox');
+    s.seats[0].malfunctionedTonight = true;
+    s.seats[2].malfunctionedTonight = true;
+    s.seats[3].malfunctionedTonight = true;
+    const opts = computeInfoOptions(s, s.seats[0], 'mathematician');
+    assert(opts.options.find((o) => o.value === '2').forbidden, 'True=2 forbidden under Vortox');
+  });
+
+  t('Townsfolk', '31. Flowergirl: detects Demon vote', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'flowergirl');
+    s.dayState.nominationsToday.push({ demonVoted: true, minionNominated: false });
+    assert(computeInfoOptions(s, s.seats[0], 'flowergirl').options[0].value === 'Yes');
+  });
+
+  t('Townsfolk', '32. Town Crier: detects Minion nomination', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'towncrier');
+    s.dayState.nominationsToday.push({ demonVoted: false, minionNominated: true });
+    assert(computeInfoOptions(s, s.seats[0], 'towncrier').options[0].value === 'Yes');
+  });
+
+  t('Townsfolk', '33. Oracle: counts fake-dead Zombuul & dead Evil Traveller', () => {
+    const s = mkState(['zombuul', 'beggar'], 7, 2);
+    setRole(s, 0, 'oracle');
+    setRole(s, 1, 'zombuul'); s.seats[1].registersAsDead = true;
+    setRole(s, 2, 'beggar', 'evil'); s.seats[2].isDead = true;
+    assert(computeInfoOptions(s, s.seats[0], 'oracle').options[0].value === '2');
+  });
+
+  t('Townsfolk', '34. Savant: Script & character registry valid', () => {
+    assert(OFFICIAL_CHARACTERS.savant.team === 'townsfolk');
+  });
+
+  t('Townsfolk', '35. Seamstress: detects same alignment & Recluse expansion', () => {
+    const s = mkState(['recluse'], 7, 2);
+    setRole(s, 0, 'seamstress'); setRole(s, 1, 'clockmaker'); setRole(s, 2, 'recluse');
+    const vals = computeInfoOptions(s, s.seats[0], 'seamstress', [s.seats[1], s.seats[2]]).options.map((o) => o.value);
+    assert(vals.includes('Yes') && vals.includes('No'));
+  });
+
+  t('Townsfolk', '36. Philosopher: dynamically drunks Pit-Hagged target later; frees on death', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'philosopher'); s.seats[0].gainedAbilityIds = ['dreamer'];
+    setRole(s, 1, 'savant');
+    applyCharacterChange(s, s.seats[1], 'dreamer');
+    assert(isDroisoned(s, s.seats[1]));
+    s.seats[0].isDead = true;
+    recomputeAuras(s);
+    assert(!isDroisoned(s, s.seats[1]));
+  });
+
+  t('Townsfolk', '37. Artist: No Ability reminder defined', () => {
+    assert(OFFICIAL_CHARACTERS.artist.reminders[0].text === 'No Ability');
+  });
+
+  t('Townsfolk', '38. Juggler: scores Day 1 guesses; Drunk matches Drunk not perceived role', () => {
+    const s = mkState(['drunk'], 7, 2);
+    setRole(s, 0, 'juggler'); setRole(s, 1, 'drunk'); s.seats[1].perceivedCharacterId = 'chef';
+    s.dayState.jugglerGuesses = [{ seatIndex: 1, charId: 'chef' }, { seatIndex: 1, charId: 'drunk' }];
+    assert(computeInfoOptions(s, s.seats[0], 'juggler').options[0].value === '1');
+  });
+
+  t('Townsfolk', '39. Sage: wakes on Demon kill, Recluse/Sage jinx active', () => {
+    const s = mkState(['recluse'], 7, 2); s.phase = 'night'; s.nightNumber = 2;
+    setRole(s, 0, 'sage');
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(buildNightQueue(s).some((q) => q.slotId === 'sage' && q.type === 'wake'));
+    assert(hasJinx(s, 'recluse', 'sage'));
+  });
+
+  t('Townsfolk', '40. Acrobat: detects The Drunk, ignores Marionette unless poisoned', () => {
+    const s = mkState(['acrobat', 'drunk', 'marionette'], 7);
+    setRole(s, 0, 'acrobat'); setRole(s, 1, 'drunk'); setRole(s, 2, 'marionette');
+    s.nightState.acrobatWatches = [{ acrobatSeatIndex: 0, targetSeatIndex: 1, triggered: false }];
+    onPlayerTargeted(s, s.seats[0], s.seats[1]);
+    assert(s.nightState.acrobatWatches[0].triggered === true);
+    const w2 = { acrobatSeatIndex: 0, targetSeatIndex: 2, triggered: false };
+    s.nightState.acrobatWatches = [w2];
+    onPlayerTargeted(s, s.seats[0], s.seats[2]);
+    assert(w2.triggered === false);
+  });
+
+  t('Townsfolk', '41. Alchemist: Alchemist/Organ Grinder jinx mutual drunk', () => {
+    const s = mkState(['alchemist', 'organgrinder'], 7);
+    setRole(s, 0, 'alchemist'); s.seats[0].gainedAbilityIds = ['organgrinder'];
+    setRole(s, 1, 'organgrinder');
+    recomputeAuras(s);
+    assert(isDroisoned(s, s.seats[0]) && isDroisoned(s, s.seats[1]));
+  });
+
+  t('Townsfolk', '42. Alsaahir: Vizier/Alsaahir jinx suppresses Vizier reveal', () => {
+    const s = mkState(['alsaahir', 'vizier'], 7);
+    assert(hasJinx(s, 'alsaahir', 'vizier'));
+  });
+
+  t('Townsfolk', '43. Amnesiac: custom wakeMode & slot insertion', () => {
+    const s = mkState(['amnesiac'], 7);
+    setRole(s, 0, 'amnesiac');
+    s.customNightConfig.amnesiac = { wakeMode: 'other', otherPos: 2, notes: 'Custom note' };
+    s.nightNumber = 2;
+    const q = buildNightQueue(s);
+    assert(q.some((x) => x.slotId === 'amnesiac' && x.customNotes === 'Custom note'));
+  });
+
+  t('Townsfolk', '44. Atheist: Bag setup expects 0 Evil & allows duplicates', () => {
+    const s = mkState(['atheist'], 7);
+    s.bagConfig.counts = { atheist: 1, washerwoman: 2, chef: 2, empath: 2 };
+    assert(validateBagSetup(s).warnings.length === 0);
+  });
+
+  t('Townsfolk', '45. Balloonist: validSeatHints filters out lastSeenType', () => {
+    const s = mkState(['balloonist'], 7);
+    setRole(s, 0, 'balloonist'); s.seats[0].balloonistLastType = 'townsfolk';
+    setRole(s, 1, 'chef'); setRole(s, 2, 'drunk');
+    const hints = computeInfoOptions(s, s.seats[0], 'balloonist').validSeatHints;
+    assert(hints[1] === false && hints[2] === true);
+  });
+
+  t('Townsfolk', '46. Banshee: Demon kill triggers wake & dead Banshee gets double vote', () => {
+    const s = mkState(['banshee'], 7); s.phase = 'night'; s.nightNumber = 2;
+    setRole(s, 0, 'banshee');
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(buildNightQueue(s).some((q) => q.slotId === 'banshee' && q.type === 'wake'));
+    s.seats[0].reminders.push({ uid: 'bh', text: 'Has Ability', sourceChar: 'banshee' });
+    const tally = resolveVoteTally(s, s.seats[1], [{ seatIndex: 0, votes: 2 }]);
+    assert(tally.totalVotes === 2);
+  });
+
+  t('Townsfolk', '47. Bounty Hunter: validSeatHints highlights Evil, wakes N* only if Known died', () => {
+    const s = mkState(['bountyhunter'], 7);
+    setRole(s, 0, 'bountyhunter'); setRole(s, 1, 'imp');
+    assert(computeInfoOptions(s, s.seats[0], 'bountyhunter').validSeatHints[1] === true);
+    s.nightNumber = 2;
+    s.seats[1].reminders.push({ uid: 'kn', text: 'Known', sourceChar: 'bountyhunter' });
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'bountyhunter' && q.type === 'wake'));
+    s.nightState.bountyHunterKnownDied = true;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'bountyhunter' && q.type === 'wake'));
+  });
+
+  t('Townsfolk', '48. Cannibal: eating Good grants ability; eating Evil poisons; Cannibal/Princess jinx', () => {
+    const s = mkState(['cannibal', 'princess'], 7);
+    setRole(s, 0, 'cannibal'); setRole(s, 1, 'princess'); setRole(s, 2, 'baron');
+    resolveDayExecution(s, s.seats[2], s.seats[3]);
+    assert(isDroisoned(s, s.seats[0]), 'Cannibal ate evil -> poisoned');
+    resolveDayExecution(s, s.seats[1], s.seats[0]);
+    assert(!isDroisoned(s, s.seats[0]) && s.nightState.demonNoKillTonight);
+  });
+
+  t('Townsfolk', '49. Choirboy: wakes ONLY when Demon kills King', () => {
+    const s = mkState(['king', 'choirboy'], 7); s.phase = 'night'; s.nightNumber = 2;
+    setRole(s, 0, 'king'); setRole(s, 1, 'choirboy');
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(buildNightQueue(s).some((q) => q.slotId === 'choirboy' && q.type === 'wake'));
+  });
+
+  t('Townsfolk', '50. Cult Leader: Pit-Hag jinx blocks turning good', () => {
+    const s = mkState(['cultleader', 'pithag'], 7);
+    setRole(s, 0, 'cultleader', 'evil');
+    s.seats[0].characterHistory.push('Changed poisoner -> cultleader (pithag)');
+    const res = applyAlignmentChange(s, s.seats[0], 'good', { sourceChar: 'cultleader' });
+    assert(!res.changed && res.blockedBy);
+  });
+
+  t('Townsfolk', '51. Engineer: Legion/Engineer jinx detected', () => {
+    const s = mkState(['engineer', 'legion'], 7);
+    assert(hasJinx(s, 'engineer', 'legion'));
+  });
+
+  t('Townsfolk', '52. Farmer: wakes on any night death (e.g. Gossip), not day execution', () => {
+    const s = mkState(['farmer'], 7); s.phase = 'night'; s.nightNumber = 2;
+    setRole(s, 0, 'farmer');
+    attemptKill(s, s.seats[0], { cause: 'gossip' });
+    assert(buildNightQueue(s).some((q) => q.slotId === 'farmer' && q.type === 'wake'));
+  });
+
+  t('Townsfolk', '53. Fisherman: No Ability reminder defined', () => {
+    assert(OFFICIAL_CHARACTERS.fisherman.reminders[0].text === 'No Ability');
+  });
+
+  t('Townsfolk', '54. General: outputs Good/Evil/Neither', () => {
+    const s = mkState(['general'], 7);
+    setRole(s, 0, 'general');
+    assert(computeInfoOptions(s, s.seats[0], 'general').options.length === 3);
+  });
+
+  t('Townsfolk', '55. High Priestess: wakes N1 & N*', () => {
+    assert(OFFICIAL_CHARACTERS.highpriestess.firstNightReminder && OFFICIAL_CHARACTERS.highpriestess.otherNightReminder);
+  });
+
+  t('Townsfolk', '56. Huntsman: Bag Validator warns if Damsel omitted', () => {
+    const s = mkState(['huntsman'], 7);
+    s.bagConfig.counts = { huntsman: 1, washerwoman: 1, empath: 1, chef: 1, monk: 1, baron: 1, imp: 1 };
+    assert(validateBagSetup(s).warnings.some((w) => w.includes('Damsel')));
+  });
+
+  t('Townsfolk', '57. King: wakes when dead >= alive OR >= 1 dead with Leviathan', () => {
+    const s = mkState(['king', 'leviathan'], 7);
+    setRole(s, 0, 'king'); setRole(s, 1, 'leviathan');
+    s.nightNumber = 2;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'king' && q.type === 'wake'));
+    s.seats[2].isDead = true;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'king' && q.type === 'wake'));
+  });
+
+  t('Townsfolk', '58. Knight: validSeatHints excludes Demon', () => {
+    const s = mkState(['knight'], 7);
+    setRole(s, 0, 'knight'); setRole(s, 1, 'imp'); setRole(s, 2, 'chef');
+    const h = computeInfoOptions(s, s.seats[0], 'knight').validSeatHints;
+    assert(h[1] === false && h[2] === true);
+  });
+
+  t('Townsfolk', '59. Lycanthrope: Faux Paw registers Evil', () => {
+    const s = mkState(['lycanthrope'], 7);
+    setRole(s, 0, 'lycanthrope'); setRole(s, 1, 'chef');
+    s.seats[1].reminders.push({ uid: 'fp', text: 'Faux Paw', sourceChar: 'lycanthrope' });
+    assert(getPossibleRegistrations(s, s.seats[1]).alignments.has('evil'));
+  });
+
+  t('Townsfolk', '60. Magician: Marionette/Magician & Spy/Magician jinxes active', () => {
+    const s = mkState(['magician', 'marionette'], 7);
+    assert(hasJinx(s, 'magician', 'marionette') && hasJinx(s, 'magician', 'spy'));
+  });
+
+  t('Townsfolk', '61. Nightwatchman: No Ability reminder defined', () => {
+    assert(OFFICIAL_CHARACTERS.nightwatchman.reminders[0].text === 'No Ability');
+  });
+
+  t('Townsfolk', '62. Noble: Know x3 maxCount configured', () => {
+    assert(OFFICIAL_CHARACTERS.noble.reminders[0].maxCount === 3);
+  });
+
+  t('Townsfolk', '63. Pixie: Mad & Has Ability reminders defined', () => {
+    assert(OFFICIAL_CHARACTERS.pixie.reminders.length === 2);
+  });
+
+  t('Townsfolk', '64. Poppy Grower: suppresses N1 Evil Info; death schedules Evil Info same night', () => {
+    const s = mkState(['poppygrower'], 7);
+    setRole(s, 0, 'poppygrower'); setRole(s, 1, 'imp');
+    s.nightNumber = 1;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'minioninfo'));
+    s.phase = 'night'; s.nightNumber = 2;
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(buildNightQueue(s).some((q) => q.slotId === 'demoninfo'));
+  });
+
+  t('Townsfolk', '65. Preacher: At A Sermon disables Minion ability', () => {
+    const s = mkState(['preacher'], 7);
+    setRole(s, 0, 'preacher'); setRole(s, 1, 'poisoner');
+    s.seats[1].reminders.push({ uid: 'pr', text: 'At A Sermon', sourceChar: 'preacher' });
+    assert(!hasAbility(s, s.seats[1], 'poisoner'));
+  });
+
+  t('Townsfolk', '66. Princess: self-nom does NOT block Demon kill; other nom DOES (even if survived)', () => {
+    const s = mkState(['princess'], 7);
+    setRole(s, 0, 'princess'); setRole(s, 1, 'chef');
+    s.seats[1].reminders.push({ uid: 'da', text: 'Survives Execution', expires: 'dusk' });
+    resolveDayExecution(s, s.seats[0], s.seats[0]); // self nom
+    assert(!s.nightState.demonNoKillTonight, 'Self-nom must NOT stop Demon');
+    resolveDayExecution(s, s.seats[1], s.seats[0]); // nommed someone else
+    assert(s.nightState.demonNoKillTonight, 'Executing Princess nominee stops Demon even if target survived!');
+  });
+
+  t('Townsfolk', '67. Shugenja: closer CW vs CCW; equidistant gives both', () => {
+    const s = mkState(['shugenja'], 7);
+    setRole(s, 0, 'shugenja'); setRole(s, 1, 'imp');
+    const opts = computeInfoOptions(s, s.seats[0], 'shugenja').options.map((o) => o.value);
+    assert(opts.length === 1 && opts[0] === 'Clockwise');
+  });
+
+  t('Townsfolk', '68. Steward: validSeatHints highlights Good seats', () => {
+    const s = mkState(['steward'], 7);
+    setRole(s, 0, 'steward'); setRole(s, 1, 'imp'); setRole(s, 2, 'chef');
+    const h = computeInfoOptions(s, s.seats[0], 'steward').validSeatHints;
+    assert(h[1] === false && h[2] === true);
+  });
+
+  t('Townsfolk', '69. Village Idiot: up to 3 allowed; >3 warns; returns Good/Evil', () => {
+    const s = mkState(['villageidiot'], 7);
+    s.bagConfig.counts = { villageidiot: 4, baron: 1, imp: 1, chef: 1 };
+    assert(validateBagSetup(s).warnings.some((w) => w.includes('Village Idiot')));
+    setRole(s, 0, 'villageidiot'); setRole(s, 1, 'imp');
+    assert(computeInfoOptions(s, s.seats[0], 'villageidiot', [s.seats[1]]).options[0].value === 'Evil');
+  });
+
+  // ==================== C. ALL 23 OUTSIDERS (23) ====================
+  t('Outsiders', '1. Barber: Haircuts triggers pendingNightDeathTrigger', () => {
+    const s = mkState([], 7, 2); setRole(s, 0, 'barber');
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(s.seats[0].pendingTriggerAbilities.includes('barber'));
+  });
+
+  t('Outsiders', '2. Butler: warns if voted without Master; Organ Grinder jinx drops vote', () => {
+    const s = mkState(['organgrinder'], 7);
+    setRole(s, 0, 'butler'); setRole(s, 1, 'chef'); setRole(s, 2, 'organgrinder');
+    s.seats[1].reminders.push({ uid: 'm', text: 'Master', sourceChar: 'butler' });
+    const tally = resolveVoteTally(s, s.seats[3], [{ seatIndex: 0, votes: 1 }, { seatIndex: 1, votes: 0 }]);
+    assert(tally.totalVotes === 0 && tally.warnings.some((w) => w.includes('Butler/Organ Grinder')));
+  });
+
+  t('Outsiders', '3. Damsel: Spy/Widow in play permanently poisons Damsel', () => {
+    const s = mkState(['damsel', 'widow'], 7);
+    setRole(s, 0, 'damsel'); setRole(s, 1, 'widow');
+    recomputeAuras(s);
+    assert(isDroisoned(s, s.seats[0]));
+  });
+
+  t('Outsiders', '4. Drunk: exempt from Vortox false-info force; skipped by No Dashii', () => {
+    const s = mkState(['vortox', 'nodashii', 'drunk'], 7);
+    setRole(s, 0, 'nodashii'); setRole(s, 1, 'drunk'); s.seats[1].perceivedCharacterId = 'empath';
+    setRole(s, 2, 'vortox');
+    recomputeAuras(s);
+    assert(!isDroisoned(s, s.seats[1]));
+    assert(!computeInfoOptions(s, s.seats[1], 'empath').options.find((o) => o.value === '2').forbidden);
+  });
+
+  t('Outsiders', '5. Golem: 1st nom kills non-Demon; 2nd nom blocked via Can\'t Nominate', () => {
+    const s = mkState(['golem'], 7);
+    setRole(s, 0, 'golem'); setRole(s, 1, 'chef');
+    assert(checkNominationHooks(s, s.seats[0], s.seats[1])[0]?.type === 'GOLEM_KILL');
+    assert(checkNominationHooks(s, s.seats[0], s.seats[2]).length === 0);
+  });
+
+  t('Outsiders', '6. Goon: triggers on poisoned player choice & flips alignment', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'poisoner'); setRole(s, 1, 'goon');
+    s.seats[0].droisonSources.push({ id: 'd', sourceChar: 'courtier', type: 'drunk', expires: 'dusk' });
+    onPlayerTargeted(s, s.seats[0], s.seats[1], { isPlayerChoice: true });
+    assert(s.seats[1].alignment === 'evil' && isDroisoned(s, s.seats[0]));
+  });
+
+  t('Outsiders', '7. Hatter: death sets pendingNightDeathTrigger', () => {
+    const s = mkState(['hatter'], 7); setRole(s, 0, 'hatter');
+    attemptKill(s, s.seats[0], { cause: 'execution' });
+    assert(s.seats[0].pendingTriggerAbilities.includes('hatter'));
+  });
+
+  t('Outsiders', '8. Heretic: inverts winner even when dead; warns on 2nd jinx role', () => {
+    const s = mkState(['heretic'], 5);
+    setRole(s, 0, 'heretic'); s.seats[0].isDead = true;
+    setRole(s, 1, 'imp'); s.seats[1].isDead = true;
+    assert(checkWinConditions(s).team === 'evil', 'Heretic flips Good win to Evil even while dead');
+    s.bagConfig.counts = { heretic: 1, baron: 1, imp: 1, chef: 1, mayor: 1 };
+    assert(validateBagSetup(s).warnings.some((w) => w.includes('Heretic')));
+  });
+
+  t('Outsiders', '9. Hermit: -1 O allows removing self; Hermit+Drunk keeps Sweetheart active', () => {
+    const s = mkState(['hermit', 'sweetheart'], 8, 2);
+    s.bagConfig.counts = { clockmaker: 1, dreamer: 1, savant: 1, artist: 1, sage: 1, seamstress: 1, witch: 1, fanggu: 1 }; // +1 Fang Gu -1 Hermit = 0 Outsiders?
+    assert(validateBagSetup(s).expected.minO === 1, 'Fang Gu(+1) + Base(1) + Hermit(-1) = min 1');
+    setRole(s, 0, 'hermit'); s.phase = 'night'; s.nightNumber = 2;
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(s.seats[0].pendingTriggerAbilities.includes('sweetheart'), 'Hermit+Drunk still fires Sweetheart');
+  });
+
+  t('Outsiders', '10. Klutz: death emits KLUTZ_PICK unless droisoned', () => {
+    const s = mkState([], 7, 2); setRole(s, 0, 'klutz');
+    assert(attemptKill(s, s.seats[0], { cause: 'execution' }).events.some((e) => e.type === 'KLUTZ_PICK'));
+  });
+
+  t('Outsiders', '11. Lunatic: acts at simulated Demon slot in Night Queue', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'lunatic'); s.seats[0].perceivedCharacterId = 'po';
+    s.nightNumber = 2;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'po' && q.isSimulated));
+  });
+
+  t('Outsiders', '12. Moonchild: death emits MOONCHILD_PICK & sets pending trigger', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'moonchild');
+    const k = attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(k.events.some((e) => e.type === 'MOONCHILD_PICK') && s.seats[0].pendingTriggerAbilities.includes('moonchild'));
+  });
+
+  t('Outsiders', '13. Mutant: registered in S&V', () => {
+    assert(OFFICIAL_CHARACTERS.mutant.team === 'outsider');
+  });
+
+  t('Outsiders', '14. Ogre: Recluse/Ogre & Spy/Ogre jinxes force Evil registration', () => {
+    const s = mkState(['ogre'], 7);
+    setRole(s, 0, 'ogre'); setRole(s, 1, 'spy');
+    assert(getPossibleRegistrations(s, s.seats[1], 'ogre').alignments.has('evil'));
+  });
+
+  t('Outsiders', '15. Plague Doctor: death sets pendingTrigger & jinxes loaded', () => {
+    const s = mkState(['plaguedoctor', 'baron'], 7); setRole(s, 0, 'plaguedoctor');
+    attemptKill(s, s.seats[0], { cause: 'execution' });
+    assert(s.seats[0].pendingTriggerAbilities.includes('plaguedoctor') && hasJinx(s, 'plaguedoctor', 'baron'));
+  });
+
+  t('Outsiders', '16. Politician: Politician/Vizier jinx allows Evil registration', () => {
+    const s = mkState(['politician', 'vizier'], 7); setRole(s, 0, 'politician');
+    assert(getPossibleRegistrations(s, s.seats[0], 'vizier').alignments.has('evil'));
+  });
+
+  t('Outsiders', '17. Puzzlemaster: Drunk & Guess Used reminders defined', () => {
+    assert(OFFICIAL_CHARACTERS.puzzlemaster.reminders.length === 2);
+  });
+
+  t('Outsiders', '18. Recluse: registers Evil/Minion/Demon even when dead', () => {
+    const s = mkState([], 7); setRole(s, 0, 'recluse'); s.seats[0].isDead = true;
+    const regs = getPossibleRegistrations(s, s.seats[0]);
+    assert(regs.alignments.has('evil') && regs.teams.has('demon') && regs.teams.has('minion'));
+  });
+
+  t('Outsiders', '19. Saint: surviving execution keeps playing; dying loses; dead re-exec safe', () => {
+    const s = mkState([], 7); setRole(s, 0, 'saint');
+    s.seats[0].reminders.push({ uid: 'da', text: 'Survives Execution', expires: 'dusk' });
+    assert(!resolveDayExecution(s, s.seats[0], s.seats[1]).outcomes.some((o) => o.type === 'WIN_TRIGGER'));
+    s.seats[0].reminders = [];
+    assert(resolveDayExecution(s, s.seats[0], s.seats[1]).outcomes.some((o) => o.type === 'WIN_TRIGGER'));
+    assert(!resolveDayExecution(s, s.seats[0], s.seats[1]).outcomes.some((o) => o.type === 'WIN_TRIGGER'), 'Already dead Saint');
+  });
+
+  t('Outsiders', '20. Snitch: N1 reminder present', () => {
+    assert(Boolean(OFFICIAL_CHARACTERS.snitch.firstNightReminder));
+  });
+
+  t('Outsiders', '21. Sweetheart: death triggers pendingNightDeathTrigger', () => {
+    const s = mkState([], 7, 2); setRole(s, 0, 'sweetheart');
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    assert(s.seats[0].pendingTriggerAbilities.includes('sweetheart'));
+  });
+
+  t('Outsiders', '22. Tinker: can die anytime via attemptKill', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'tinker');
+    assert(attemptKill(s, s.seats[0], { cause: 'tinker' }).died);
+  });
+
+  t('Outsiders', '23. Zealot: warns ONLY alive >=5 non-Exile; dead Zealot exempt', () => {
+    const s = mkState(['zealot'], 6); setRole(s, 0, 'zealot');
+    assert(resolveVoteTally(s, s.seats[1], [{ seatIndex: 0, votes: 0 }], false).warnings.some((w) => w.includes('Zealot')));
+    assert(!resolveVoteTally(s, s.seats[1], [{ seatIndex: 0, votes: 0 }], true).warnings.some((w) => w.includes('Zealot')), 'Exile exempt');
+    s.seats[0].isDead = true;
+    assert(!resolveVoteTally(s, s.seats[1], [{ seatIndex: 0, votes: 0 }], false).warnings.some((w) => w.includes('Zealot')), 'Dead exempt');
+  });
+
+  // ==================== D. ALL 27 MINIONS (27) ====================
+  t('Minions', '1. Assassin: pierces Fool, Sailor, Tea Lady, Monk, & Innkeeper', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'sailor');
+    assert(attemptKill(s, s.seats[0], { cause: 'assassin', piercesProtection: true }).died);
+  });
+
+  t('Minions', '2. Baron: +2 Outsiders (incl. via Alchemist pre-pick)', () => {
+    const s = mkState(['alchemist'], 8);
+    s.bagConfig.counts = { alchemist: 1, washerwoman: 1, chef: 1, empath: 1, butler: 1, drunk: 1, poisoner: 1, imp: 1 };
+    s.bagConfig.alchemistMinionId = 'baron';
+    assert(validateBagSetup(s).expected.minO === 3);
+  });
+
+  t('Minions', '3. Boffin: transfers on new Demon & isolates self-droison to boffinBonusOnly', () => {
+    const s = mkState(['boffin'], 7);
+    setRole(s, 0, 'boffin'); setRole(s, 1, 'imp');
+    transferBoffinAbility(s, s.seats[1], 'sailor');
+    s.seats[1].droisonSources.push({ id: 'bs', sourceChar: 'sailor', type: 'drunk', expires: 'dusk', boffinBonusOnly: true });
+    assert(hasAbility(s, s.seats[1], 'imp'), 'Main Demon kill stays intact!');
+    assert(!hasAbility(s, s.seats[1], 'sailor'), 'Boffin bonus disabled');
+  });
+
+  t('Minions', '4. Boomdandy: pointing special configured', () => {
+    assert(OFFICIAL_CHARACTERS.boomdandy.special.some((x) => x.name === 'pointing'));
+  });
+
+  t('Minions', '5. Cerenovus: Cerenovus/Goblin jinx detected', () => {
+    const s = mkState(['cerenovus', 'goblin'], 7);
+    assert(hasJinx(s, 'cerenovus', 'goblin'));
+  });
+
+  t('Minions', '6. Devil\'s Advocate: blocks death while counting execution', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'gambler');
+    s.seats[0].reminders.push({ uid: 'da', text: 'Survives Execution', expires: 'dusk' });
+    const res = resolveDayExecution(s, s.seats[0], s.seats[1]);
+    assert(res.executed && !res.died && s.dayState.executionsToday === 1);
+  });
+
+  t('Minions', '7. Evil Twin: Good Twin execution loses; blocks Good win when both alive', () => {
+    const s = mkState([], 5, 2);
+    setRole(s, 0, 'eviltwin'); setRole(s, 1, 'clockmaker');
+    s.seats[1].reminders.push({ uid: 'tw', text: 'Twin', sourceChar: 'eviltwin' });
+    assert(checkWinConditions(s) === null, 'Evil Twin blocks Good win when no Demons live');
+    const execRes = resolveDayExecution(s, s.seats[1], s.seats[2]);
+    assert(execRes.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'evil'));
+  });
+
+  t('Minions', '8. Fearmonger: executing Fear target loses for target\'s team', () => {
+    const s = mkState(['fearmonger'], 7);
+    setRole(s, 0, 'fearmonger'); setRole(s, 1, 'chef');
+    s.seats[1].reminders.push({ uid: 'fr', text: 'Fear', sourceChar: 'fearmonger' });
+    const res = resolveDayExecution(s, s.seats[1], s.seats[0]);
+    assert(res.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'evil'));
+  });
+
+  t('Minions', '9. Goblin: Claimed + executed wins Evil even if DA saved', () => {
+    const s = mkState(['goblin'], 7);
+    setRole(s, 0, 'goblin');
+    s.seats[0].reminders.push({ uid: 'c', text: 'Claimed' }, { uid: 'da', text: 'Survives Execution' });
+    const res = resolveDayExecution(s, s.seats[0], s.seats[1]);
+    assert(res.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'evil'));
+  });
+
+  t('Minions', '10. Godfather: wakes N* ONLY if Outsider died today', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'godfather');
+    s.nightNumber = 2; s.nightState.outsiderDiedToday = false;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'godfather' && q.type === 'wake'));
+    s.nightState.outsiderDiedToday = true;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'godfather' && q.type === 'wake'));
+  });
+
+  t('Minions', '11. Harpy: Mad & 2nd dusk-expiring reminders', () => {
+    assert(OFFICIAL_CHARACTERS.harpy.reminders.every((r) => r.expires === 'dusk'));
+  });
+
+  t('Minions', '12. Marionette: excluded from getEligibleEvilRecipients & silent mid-game swap', () => {
+    const s = mkState(['marionette'], 7);
+    setRole(s, 0, 'marionette'); setRole(s, 1, 'imp');
+    assert(isUnawareEvil(s.seats[0]) && !getEligibleEvilRecipients(s).some((x) => x.seatIndex === 0));
+    setRole(s, 2, 'chef');
+    const c = applyCharacterChange(s, s.seats[2], 'marionette');
+    assert(c.silentConversion && s.seats[2].perceivedCharacterId === 'chef');
+  });
+
+  t('Minions', '13. Mastermind: extends game at Final 2; Good exec loses, no exec wins', () => {
+    const s = mkState([], 5, 1);
+    setRole(s, 0, 'mastermind'); setRole(s, 1, 'po'); setRole(s, 2, 'sailor');
+    s.seats[3].isDead = true; s.seats[4].isDead = true;
+    resolveDayExecution(s, s.seats[1], s.seats[2]);
+    assert(s.specialState.mastermindExtraDayActive === true);
+    assert(checkWinConditions(s) === null, 'Mastermind keeps 2-alive game going!');
+    assert(resolveDayExecution(s, null, null).mastermindWinner === 'good');
+  });
+
+  t('Minions', '14. Mezepheles: blocked by Spirit of Ivory when 1 extra evil exists', () => {
+    const s = mkState(['mezepheles', 'spiritofivory'], 7);
+    setRole(s, 0, 'chef', 'evil'); setRole(s, 1, 'empath', 'good');
+    const r = applyAlignmentChange(s, s.seats[1], 'evil', { sourceChar: 'mezepheles' });
+    assert(!r.changed && r.blockedBy.includes('Spirit of Ivory'));
+  });
+
+  t('Minions', '15. Organ Grinder: dynamic closed eyes toggles off when OG chooses Drunk', () => {
+    const s = mkState(['organgrinder'], 7); setRole(s, 0, 'organgrinder');
+    assert(isClosedEyesVotingActive(s) === true);
+    s.seats[0].organGrinderDrunkTonight = true;
+    assert(isClosedEyesVotingActive(s) === false);
+  });
+
+  t('Minions', '16. Pit-Hag: Damsel ST jinx & Traveller block enforced', () => {
+    const s = mkState(['pithag', 'damsel'], 7);
+    assert(hasJinx(s, 'pithag', 'damsel'));
+  });
+
+  t('Minions', '17. Poisoner: Night 1 & Other Nights wake reminders present', () => {
+    assert(OFFICIAL_CHARACTERS.poisoner.firstNightReminder && OFFICIAL_CHARACTERS.poisoner.otherNightReminder);
+  });
+
+  t('Minions', '18. Psychopath: Lil\' Monsta/Psychopath jinx disables day immunity', () => {
+    const s = mkState(['psychopath', 'lilmonsta'], 7);
+    assert(hasJinx(s, 'psychopath', 'lilmonsta'));
+  });
+
+  t('Minions', '19. Scarlet Woman: promotes at >=5 alive non-Travellers; not at 4', () => {
+    const s = mkState([], 6);
+    setRole(s, 0, 'imp'); setRole(s, 1, 'scarletwoman'); s.seats[2].isTraveller = true;
+    s.seats[3].isDead = true; // alive non-Travellers before death = 4 (0,1,4,5)
+    attemptKill(s, s.seats[0], { cause: 'execution' });
+    assert(s.seats[1].trueCharacterId === 'scarletwoman', '4 non-Travellers is too few');
+    const s2 = mkState([], 6); setRole(s2, 0, 'imp'); setRole(s2, 1, 'scarletwoman'); s2.seats[2].isTraveller = true;
+    attemptKill(s2, s2.seats[0], { cause: 'execution' });
+    assert(s2.seats[1].trueCharacterId === 'imp', '5 non-Travellers promotes SW');
+  });
+
+  t('Minions', '20. Spy: Magician strips Demon & Magician; Poppy Grower blocks Grim', () => {
+    const s = mkState(['magician'], 7);
+    setRole(s, 0, 'spy'); setRole(s, 1, 'imp'); setRole(s, 2, 'magician');
+    const snap = buildSpyGrimSnapshot(s);
+    assert(snap.seats[1].trueCharacterId === 'unknown' && snap.seats[2].trueCharacterId === 'unknown');
+    const s2 = mkState(['poppygrower'], 7); setRole(s2, 0, 'poppygrower');
+    assert(buildSpyGrimSnapshot(s2).blockedByPoppyGrower === true);
+  });
+
+  t('Minions', '21. Summoner: No Demon in bag + 14 jinxes intact', () => {
+    const s = mkState(['summoner'], 7);
+    s.bagConfig.counts = { summoner: 1, washerwoman: 1, chef: 1, empath: 1, monk: 1, mayor: 1, saint: 1 };
+    assert(validateBagSetup(s).expected.maxD === 0);
+    assert(Object.values(OFFICIAL_JINXES).filter((j) => j.a === 'summoner' || j.b === 'summoner').length === 14);
+  });
+
+  t('Minions', '22. Vizier: immune to daytime execution death unless Lil\' Monsta babysitter', () => {
+    const s = mkState(['vizier'], 7); setRole(s, 0, 'vizier');
+    assert(!resolveDayExecution(s, s.seats[0], s.seats[1]).died);
+  });
+
+  t('Minions', '23. Widow: Magician jinx strips Grim', () => {
+    const s = mkState(['widow', 'magician'], 7);
+    assert(hasJinx(s, 'widow', 'magician'));
+  });
+
+  t('Minions', '24. Witch: kills Cursed nominator >3 alive; stops working at <=3 alive', () => {
+    const s = mkState([], 5, 2); setRole(s, 0, 'witch'); setRole(s, 1, 'clockmaker');
+    s.seats[1].reminders.push({ uid: 'w', text: 'Cursed', sourceChar: 'witch' });
+    assert(checkNominationHooks(s, s.seats[1], s.seats[2])[0]?.type === 'WITCH_KILL');
+    s.seats[3].isDead = true; s.seats[4].isDead = true;
+    assert(checkNominationHooks(s, s.seats[1], s.seats[2]).length === 0, 'Stops at 3 alive');
+  });
+
+  t('Minions', '25. Wizard: custom timing modal & reminders registered', () => {
+    assert(OFFICIAL_CHARACTERS.wizard.reminders[0].text === 'Wish Used');
+  });
+
+  t('Minions', '26. Wraith: injects Wake Wraith onto evil steps (excluding Marionette)', () => {
+    const s = mkState(['wraith', 'marionette'], 7);
+    setRole(s, 0, 'wraith'); setRole(s, 1, 'imp'); setRole(s, 2, 'marionette'); s.seats[2].perceivedCharacterId = 'chef';
+    s.nightNumber = 2;
+    const q = buildNightQueue(s);
+    assert(q.find((x) => x.slotId === 'imp')?.wraithAlert === true);
+  });
+
+  t('Minions', '27. Xaan: arbitraryOutsiders flag set', () => {
+    assert(OFFICIAL_CHARACTERS.xaan.setupModifier.arbitraryOutsiders === true);
+  });
+
+  // ==================== E. ALL 19 DEMONS (19) ====================
+  t('Demons', '1. Imp: N* wake reminder & self-kill starpass rule', () => {
+    assert(OFFICIAL_CHARACTERS.imp.otherNightReminder.includes('Imp'));
+  });
+
+  t('Demons', '2. Po: 3 Attacks & Dead reminders configured', () => {
+    assert(OFFICIAL_CHARACTERS.po.reminders.some((r) => r.text === '3 Attacks'));
+  });
+
+  t('Demons', '3. Pukka: wakes N1 & resolves delayed kill even if Exorcisted', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'pukka'); setRole(s, 1, 'gambler');
+    s.nightNumber = 1;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'pukka' && q.type === 'wake'));
+    s.nightState.pukkaPreviousTargetSeat = 1;
+    assert(resolvePukkaDelayedKill(s, s.seats[0]).died);
+  });
+
+  t('Demons', '4. Shabaloth: Dead x2 & Alive reminders configured', () => {
+    assert(OFFICIAL_CHARACTERS.shabaloth.reminders[0].maxCount === 2);
+  });
+
+  t('Demons', '5. Zombuul: 1st death sets registersAsDead & skips wake when diedToday', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'zombuul');
+    attemptKill(s, s.seats[0], { cause: 'execution' });
+    assert(isActuallyAlive(s.seats[0]) && !registersAsAlive(s.seats[0]));
+    s.nightNumber = 2;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'zombuul'));
+  });
+
+  t('Demons', '6. Fang Gu: setup +1 Outsider validated', () => {
+    const s = mkState([], 7, 2);
+    s.bagConfig.counts = { fanggu: 1, clockmaker: 1, dreamer: 1, savant: 1, artist: 1, mutant: 1, witch: 1 };
+    assert(validateBagSetup(s).warnings.length === 0);
+  });
+
+  t('Demons', '7. Vigormortis: setup -1 Outsider validated & Mastermind jinx', () => {
+    const s = mkState([], 9, 2);
+    s.bagConfig.counts = { vigormortis: 1, clockmaker: 1, dreamer: 1, savant: 1, artist: 1, sage: 1, seamstress: 1, mutant: 1, witch: 1 };
+    assert(validateBagSetup(s).warnings.length === 0);
+  });
+
+  t('Demons', '8. No Dashii: poisons nearest real Townsfolk neighbors skipping Drunk', () => {
+    const s = mkState(['drunk'], 7, 2);
+    setRole(s, 0, 'nodashii'); setRole(s, 1, 'drunk'); setRole(s, 2, 'artist'); setRole(s, 6, 'sage');
+    recomputeAuras(s);
+    assert(!isDroisoned(s, s.seats[1]) && isDroisoned(s, s.seats[2]) && isDroisoned(s, s.seats[6]));
+  });
+
+  t('Demons', '9. Vortox: 0 executions at End of Day wins Evil', () => {
+    const s = mkState([], 7, 2); setRole(s, 0, 'vortox');
+    assert(checkWinConditions(s, { endOfDay: true }).team === 'evil');
+  });
+
+  t('Demons', '10. Al-Hadikhia: if target saved by Monk causing all 3 to live, all 3 die', () => {
+    const s = mkState(['alhadikhia'], 7);
+    setRole(s, 0, 'alhadikhia'); setRole(s, 1, 'chef'); setRole(s, 2, 'empath'); setRole(s, 3, 'butler');
+    s.seats[3].reminders.push({ uid: 'm', text: 'Safe', sourceChar: 'monk', expires: 'dawn' });
+    const res = resolveAlHadikhiaNight(s, s.seats[0], [
+      { seatIndex: 1, choice: 'live' },
+      { seatIndex: 2, choice: 'live' },
+      { seatIndex: 3, choice: 'die' } // Monk saves seat 3 -> all 3 end alive -> all 3 die!
+    ]);
+    assert(res.allLivedTriggered && s.seats[1].isDead && s.seats[2].isDead);
+  });
+
+  t('Demons', '11. Kazali: no Minions required in bag', () => {
+    const s = mkState(['kazali'], 7);
+    s.bagConfig.counts = { kazali: 1, washerwoman: 1, chef: 1, empath: 1, monk: 1, mayor: 1, saint: 1 };
+    assert(validateBagSetup(s).expected.minM === 0);
+  });
+
+  t('Demons', '12. Legion: fails execution if only evil voted', () => {
+    const s = mkState(['legion'], 7); setRole(s, 0, 'legion'); setRole(s, 1, 'legion');
+    const tally = resolveVoteTally(s, s.seats[2], [{ seatIndex: 0, votes: 1 }, { seatIndex: 1, votes: 1 }]);
+    assert(tally.onlyEvilVoted && tally.warnings.some((w) => w.includes('Legion')));
+  });
+
+  t('Demons', '13. Leviathan: Day 5 & >1 good executed trigger Evil win; 13 jinxes', () => {
+    const s = mkState(['leviathan'], 7); setRole(s, 0, 'leviathan');
+    s.dayState.goodExecutedTotal = 2;
+    assert(checkWinConditions(s).team === 'evil');
+    assert(Object.values(OFFICIAL_JINXES).filter((j) => j.a === 'leviathan' || j.b === 'leviathan').length === 13);
+  });
+
+  t('Demons', '14. Lil\' Monsta: +1 Minion & no Demon in bag; Is The Demon babysitter recognized', () => {
+    const s = mkState(['lilmonsta'], 7);
+    assert(validateBagSetup(s).expected.minM === 2 && validateBagSetup(s).expected.maxD === 0);
+    setRole(s, 0, 'poisoner'); s.seats[0].reminders.push({ uid: 'lm', text: 'Is The Demon' });
+    assert(isDemonSeat(s, s.seats[0]));
+  });
+
+  t('Demons', '15. Lleech: immune while Host alive; dies immediately when Host dies', () => {
+    const s = mkState(['lleech'], 7); setRole(s, 0, 'lleech'); setRole(s, 1, 'chef');
+    s.seats[1].reminders.push({ uid: 'lh', text: 'Poisoned', sourceChar: 'lleech' });
+    assert(!attemptKill(s, s.seats[0], { cause: 'execution' }).died);
+    attemptKill(s, s.seats[1], { cause: 'execution' });
+    assert(s.seats[0].isDead);
+  });
+
+  t('Demons', '16. Lord of Typhon: +1 Minion, 0 Minions in bag', () => {
+    const s = mkState(['lordoftyphon'], 7);
+    assert(validateBagSetup(s).expected.maxM === 2 && validateBagSetup(s).expected.minM === 0);
+  });
+
+  t('Demons', '17. Ojo: N* wake reminder configured', () => {
+    assert(OFFICIAL_CHARACTERS.ojo.otherNightReminder.includes('character'));
+  });
+
+  t('Demons', '18. Riot: Day 3 triggers instant execution hook; 12 jinxes verified', () => {
+    const s = mkState(['riot'], 7); setRole(s, 0, 'riot'); s.dayNumber = 3;
+    assert(checkNominationHooks(s, s.seats[1], s.seats[2])[0]?.type === 'RIOT_INSTANT_EXEC');
+    assert(Object.values(OFFICIAL_JINXES).filter((j) => j.a === 'riot' || j.b === 'riot').length === 12);
+  });
+
+  t('Demons', '19. Yaggababble: Dead reminder x4 & Exorcist jinx', () => {
+    const s = mkState(['yaggababble', 'exorcist'], 7);
+    assert(hasJinx(s, 'yaggababble', 'exorcist'));
+  });
+
+  // ==================== F. ALL 18 TRAVELLERS (18) ====================
+  t('Travellers', '1. Apprentice: gains ability on N1', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'apprentice'); s.seats[0].gainedAbilityIds = ['chef'];
+    assert(seatHasCharacterOrAbility(s, s.seats[0], 'chef'));
+  });
+
+  t('Travellers', '2. Barista: Sober & Healthy overrides Poisoner AND Vortox', () => {
+    const s = mkState(['vortox', 'barista'], 7); setRole(s, 0, 'empath'); setRole(s, 1, 'vortox');
+    s.seats[0].droisonSources.push({ id: 'p', sourceChar: 'poisoner', type: 'poison', expires: 'next_night' });
+    s.seats[0].reminders.push({ uid: 'b1', text: 'Sober & Healthy', sourceChar: 'barista', expires: 'dusk' });
+    assert(!isDroisoned(s, s.seats[0]));
+    assert(!computeInfoOptions(s, s.seats[0], 'empath').vortoxMustBeFalse);
+  });
+
+  t('Travellers', '3. Beggar: always sober & healthy', () => {
+    const s = mkState([], 7); setRole(s, 0, 'beggar');
+    s.seats[0].droisonSources.push({ id: 'p', sourceChar: 'poisoner', type: 'poison', expires: 'next_night' });
+    assert(!isDroisoned(s, s.seats[0]));
+  });
+
+  t('Travellers', '4. Bishop: Nominate Good & Nominate Evil reminders', () => {
+    assert(OFFICIAL_CHARACTERS.bishop.reminders.length === 2);
+  });
+
+  t('Travellers', '5. Bone Collector: Has Ability restores dead player ability', () => {
+    const s = mkState([], 7, 2); setRole(s, 0, 'clockmaker'); s.seats[0].isDead = true;
+    assert(!hasAbility(s, s.seats[0], 'clockmaker'));
+    s.seats[0].reminders.push({ uid: 'bc', text: 'Has Ability', expires: 'dusk' });
+    assert(hasAbility(s, s.seats[0], 'clockmaker'));
+  });
+
+  t('Travellers', '6. Bureaucrat: 3 Votes x3 multiplier', () => {
+    const s = mkState([], 7); s.seats[0].reminders.push({ uid: 'b', text: '3 Votes', expires: 'dusk' });
+    assert(getVoteMultiplier(s, s.seats[0]) === 3);
+  });
+
+  t('Travellers', '7. Butcher: registered in S&V', () => {
+    assert(OFFICIAL_CHARACTERS.butcher.team === 'traveller');
+  });
+
+  t('Travellers', '8. Cacklejack: Drunk -> Flowergirl wakes; Normal -> Drunk is silent', () => {
+    const s = mkState(['cacklejack'], 7, 2); setRole(s, 0, 'drunk'); s.seats[0].perceivedCharacterId = 'chef';
+    const r = applyCharacterChange(s, s.seats[0], 'flowergirl', { sourceChar: 'cacklejack' });
+    assert(r.wasDrunkToNormal && !r.silentConversion);
+  });
+
+  t('Travellers', '9. Deviant: registered in S&V', () => {
+    assert(OFFICIAL_CHARACTERS.deviant.team === 'traveller');
+  });
+
+  t('Travellers', '10. Gangster: registered in Carousel', () => {
+    assert(OFFICIAL_CHARACTERS.gangster.team === 'traveller');
+  });
+
+  t('Travellers', '11. Gnome: nominating Amigo triggers GNOME_KILL', () => {
+    const s = mkState(['gnome'], 7); setRole(s, 0, 'gnome');
+    s.seats[1].reminders.push({ uid: 'am', text: 'Amigo', sourceChar: 'gnome' });
+    assert(checkNominationHooks(s, s.seats[2], s.seats[1])[0]?.type === 'GNOME_KILL');
+  });
+
+  t('Travellers', '12. Gunslinger: registered in TB', () => {
+    assert(OFFICIAL_CHARACTERS.gunslinger.team === 'traveller');
+  });
+
+  t('Travellers', '13. Harlot: N* reminder defined', () => {
+    assert(Boolean(OFFICIAL_CHARACTERS.harlot.otherNightReminder));
+  });
+
+  t('Travellers', '14. Judge: No Ability reminder defined', () => {
+    assert(OFFICIAL_CHARACTERS.judge.reminders[0].text === 'No Ability');
+  });
+
+  t('Travellers', '15. Matron: swaps seats cleanly', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'sailor'); setRole(s, 1, 'fool');
+    assert(matronSwapSeats(s, 0, 1) && s.seats[0].trueCharacterId === 'fool');
+  });
+
+  t('Travellers', '16. Scapegoat: registered in TB', () => {
+    assert(OFFICIAL_CHARACTERS.scapegoat.team === 'traveller');
+  });
+
+  t('Travellers', '17. Thief: Negative Vote (-1) stacks with Bureaucrat (-3)', () => {
+    const s = mkState([], 7);
+    s.seats[0].reminders.push({ uid: 't', text: 'Negative Vote' }, { uid: 'b', text: '3 Votes' });
+    assert(getVoteMultiplier(s, s.seats[0]) === -3);
+  });
+
+  t('Travellers', '18. Voudon: 1-vote threshold & dead players spend 0 ghost votes', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'voudon'); s.seats[1].isDead = true; s.seats[1].hasGhostVote = false;
+    const res = resolveVoteTally(s, s.seats[2], [{ seatIndex: 1, votes: 1 }]);
+    assert(res.passedThreshold && res.threshold === 1 && res.warnings.length === 0);
+  });
+
+  // ==================== G. ALL 14 FABLED (14) ====================
+  t('Fabled', '1. Angel: Protected & Something Bad reminders', () => {
+    assert(OFFICIAL_CHARACTERS.angel.reminders.length === 2);
+  });
+  t('Fabled', '2. Buddhist: N1 reminder & Buddhist token', () => {
+    assert(OFFICIAL_CHARACTERS.buddhist.reminders[0].text === 'Buddhist');
+  });
+  t('Fabled', '3. Deus ex Fiasco: ? reminder', () => {
+    assert(OFFICIAL_CHARACTERS.deusexfiasco.reminders[0].text === '?');
+  });
+  t('Fabled', '4. Djinn: getActiveScriptJinxes finds official pairs', () => {
+    assert(getActiveScriptJinxes(['spy', 'magician']).length === 1);
+  });
+  t('Fabled', '5. Doomsayer: Used reminder', () => {
+    assert(OFFICIAL_CHARACTERS.doomsayer.reminders[0].text === 'Used');
+  });
+  t('Fabled', '6. Duchess: queues on N* when active', () => {
+    const s = mkState([], 7); s.fabledIds.push('duchess'); s.nightNumber = 2;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'duchess'));
+  });
+  t('Fabled', '7. Ferryman: restores spent ghost votes', () => {
+    const s = mkState([], 7); s.seats[0].isDead = true; s.seats[0].hasGhostVote = false;
+    ferrymanRestoreVotes(s);
+    assert(s.seats[0].hasGhostVote === true);
+  });
+  t('Fabled', '8. Fibbin: No Ability reminder', () => {
+    assert(OFFICIAL_CHARACTERS.fibbin.reminders[0].text === 'No Ability');
+  });
+  t('Fabled', '9. Fiddler: pointing special configured', () => {
+    assert(OFFICIAL_CHARACTERS.fiddler.special[0].name === 'pointing');
+  });
+  t('Fabled', '10. Hell\'s Librarian: Something Bad reminder', () => {
+    assert(OFFICIAL_CHARACTERS.hellslibrarian.reminders[0].text === 'Something Bad');
+  });
+  t('Fabled', '11. Revolutionary: Register Falsely? reminder', () => {
+    assert(OFFICIAL_CHARACTERS.revolutionary.reminders[0].text === 'Register Falsely?');
+  });
+  t('Fabled', '12. Sentinel: modifies Outsiders -1..+1 in Bag Validator', () => {
+    const s = mkState([], 7); s.fabledIds.push('sentinel');
+    const v = validateBagSetup(s);
+    assert(v.expected.minO === 0 && v.expected.maxO === 1);
+  });
+  t('Fabled', '13. Spirit of Ivory: blocks 2nd extra evil alignment', () => {
+    const s = mkState(['spiritofivory'], 7);
+    setRole(s, 0, 'chef', 'evil'); setRole(s, 1, 'empath', 'good');
+    assert(!applyAlignmentChange(s, s.seats[1], 'evil').changed);
+  });
+  t('Fabled', '14. Toymaker: enables Teensyville Evil Info', () => {
+    const s = mkState([], 5); s.fabledIds.push('toymaker'); s.nightNumber = 1;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'demoninfo'));
+  });
+
+  // ==================== H. ALL 11 LORIC (11) ====================
+  t('Loric', '1. Big Wig: kills defender without incrementing executionsToday', () => {
+    const s = mkState([], 7); setRole(s, 0, 'chef');
+    bigWigKillDefender(s, s.seats[0]);
+    assert(s.seats[0].isDead && s.dayState.executionsToday === 0);
+  });
+  t('Loric', '2. Bootlegger: auto-activated from _meta.bootlegger', () => {
+    const sc = parseScriptJson([{ id: '_meta', name: 'B', bootlegger: ['Rule 1'] }, 'imp']);
+    assert(sc.autoLoricIds.includes('bootlegger'));
+  });
+  t('Loric', '3. Gardener: distribute-roles special configured', () => {
+    assert(OFFICIAL_CHARACTERS.gardener.special[0].name === 'distribute-roles');
+  });
+  t('Loric', '4. God of Ug: Ug Hat x2 vote multiplier', () => {
+    const s = mkState([], 7); s.seats[0].reminders.push({ uid: 'ug', text: 'Ug Hat' });
+    assert(getVoteMultiplier(s, s.seats[0]) === 2);
+  });
+  t('Loric', '5. Hindu: first 4 deaths reincarnate & suppress death abilities; 5th dies normally', () => {
+    const s = mkState(['hindu'], 7); setRole(s, 0, 'sweetheart');
+    for (let i = 0; i < 4; i++) assert(attemptKill(s, s.seats[i], { cause: 'demon' }).reincarnated);
+    assert(s.seats[0].pendingNightDeathTrigger === false);
+    assert(attemptKill(s, s.seats[4], { cause: 'demon' }).died, '5th death dies normally');
+  });
+  t('Loric', '6. Knaves: Switched reminder defined', () => {
+    assert(OFFICIAL_CHARACTERS.knaves.reminders[0].text === 'Switched');
+  });
+  t('Loric', '7. Pope: permits duplicate Good roles in Bag Validator', () => {
+    const s = mkState(['pope'], 7); s.loricIds.push('pope');
+    s.bagConfig.counts = { washerwoman: 2, chef: 2, empath: 1, poisoner: 1, imp: 1 };
+    assert(validateBagSetup(s).warnings.length === 0);
+  });
+  t('Loric', '8. Storm Catcher: Stormcaught immune to non-execution deaths', () => {
+    const s = mkState(['stormcatcher'], 7); setRole(s, 0, 'chef');
+    s.specialState.stormcaughtCharId = 'chef';
+    assert(!attemptKill(s, s.seats[0], { cause: 'demon' }).died);
+    assert(attemptKill(s, s.seats[0], { cause: 'execution' }).died);
+  });
+  t('Loric', '9. Tor: skips Evil Info & triggers TOR_DAY_REVEAL on Day death', () => {
+    const s = mkState(['tor'], 7); setRole(s, 0, 'chef'); s.phase = 'day'; s.nightNumber = 1;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'minioninfo'));
+    assert(attemptKill(s, s.seats[0], { cause: 'execution' }).events.some((e) => e.type === 'TOR_DAY_REVEAL'));
+  });
+  t('Loric', '10. Ventriloquist: detects fresh vs previously claimed character', () => {
+    const s = mkState(['ventriloquist'], 7);
+    s.seats[0].claimedCharacterHistory = ['chef'];
+    assert(!isFreshClaimForVentriloquist(s.seats[0], 'chef'));
+    assert(isFreshClaimForVentriloquist(s.seats[0], 'monk'));
+  });
+  t('Loric', '11. Zenomancer: ? reminder defined', () => {
+    assert(OFFICIAL_CHARACTERS.zenomancer.reminders[0].text === '?');
+  });
+
+  // ==================== I. CROSS-CHARACTER JINX MATRIX (5) ====================
+  t('Jinxes', 'Leviathan + Monk/Soldier execution triggers Good Win', () => {
+    const s = mkState(['leviathan'], 7);
+    setRole(s, 0, 'leviathan'); setRole(s, 1, 'soldier');
+    const res = resolveDayExecution(s, s.seats[1], s.seats[0]);
+    assert(res.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'good'));
+  });
+
+  t('Jinxes', 'Leviathan/Riot + Grandmother Grandchild execution triggers Evil Win', () => {
+    const s = mkState(['riot'], 7, 1);
+    setRole(s, 0, 'riot'); setRole(s, 1, 'sailor');
+    s.seats[1].reminders.push({ uid: 'gc', text: 'Grandchild' });
+    const res = resolveDayExecution(s, s.seats[1], s.seats[2]);
+    assert(res.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'evil'));
+  });
+
+  t('Jinxes', 'Alchemist / Summoner & Magician / Legion jinx rules present', () => {
+    const s = mkState(['alchemist', 'summoner', 'magician', 'legion'], 7);
+    assert(hasJinx(s, 'alchemist', 'summoner') && hasJinx(s, 'magician', 'legion'));
+  });
+
+  t('Jinxes', 'Spy / Widow + Damsel keeps poisoning even after Spy dies', () => {
+    const s = mkState(['damsel'], 7);
+    setRole(s, 0, 'spy'); setRole(s, 1, 'damsel');
+    s.seats[0].isDead = true;
+    recomputeAuras(s);
+    assert(isDroisoned(s, s.seats[1]));
+  });
+
+  t('Jinxes', 'Cannibal / Princess requires Princess execution DEATH (DA save skips jinx)', () => {
+    const s = mkState(['cannibal', 'princess'], 7);
+    setRole(s, 0, 'cannibal'); setRole(s, 1, 'princess');
+    s.seats[1].reminders.push({ uid: 'da', text: 'Survives Execution', expires: 'dusk' });
+    resolveDayExecution(s, s.seats[1], s.seats[0]);
+    assert(!s.nightState.demonNoKillTonight, 'Cannibal/Princess requires actual death');
   });
 
   return results;

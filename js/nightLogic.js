@@ -11,7 +11,8 @@ import {
   isLoricActive,
   getSeatAbilities,
   getPossibleRegistrations,
-  getAliveNeighbors
+  getAliveNeighbors,
+  getRegistersAliveTotal
 } from './engine.js';
 
 export function getSlotHolders(state, slotId) {
@@ -47,6 +48,13 @@ export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
     if (slotId === 'zombuul' && ns.diedToday) return true;
     if (slotId === 'poppygrower' && !ns.poppyGrowerDiedPendingEvilInfo) return true;
     if (slotId === 'scarletwoman' && state.seats.filter((s) => !s.isTraveller && isActuallyAlive(s)).length < 5) return true;
+    if (slotId === 'witch' && getRegistersAliveTotal(state).length <= 3) return true;
+    if (slotId === 'king') {
+      const deadCount = state.seats.filter((s) => !registersAsAlive(s)).length;
+      const aliveCount = state.seats.filter((s) => registersAsAlive(s)).length;
+      const levOrRiot = state.seats.some((s) => (s.trueCharacterId === 'leviathan' || s.trueCharacterId === 'riot') && isActuallyAlive(s));
+      if (!(deadCount >= aliveCount || (levOrRiot && deadCount >= 1))) return true;
+    }
     if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild'].includes(slotId)) {
       const pending = state.seats.some((s) => s.pendingNightDeathTrigger && (s.pendingTriggerAbilities || [s.trueCharacterId]).includes(slotId));
       if (!pending) return true;
@@ -57,7 +65,7 @@ export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
       if (!levOrRiot && !diedTonight) return true;
     }
     if (slotId === 'choirboy' && !ns.kingKilledByDemonTonight) return true;
-    if (slotId === 'bountyhunter') {
+    if (slotId === 'bountyhunter' && !ns.bountyHunterKnownDied) {
       const known = state.seats.find((s) => (s.reminders || []).some((r) => r.text === 'Known'));
       if (known && isActuallyAlive(known)) return true;
     }
@@ -101,6 +109,11 @@ export function buildNightQueue(state) {
       continue;
     }
     if (slotId === 'dawn') {
+      // If Poppy Grower died since last night on Other Nights, Evil learns each other before Dawn!
+      if (!isFirst && state.nightState.poppyGrowerDiedPendingEvilInfo && !atheistOn && !torOn && (!isTeensy || toymakerOn)) {
+        queue.push({ type: 'minioninfo', slotId: 'minioninfo', title: 'Poppy Grower Died — Minion Info', reminderText: 'Minions (excluding Marionette) wake to learn each other & Demon.', wraithAlert: wraithActive });
+        queue.push({ type: 'demoninfo', slotId: 'demoninfo', title: 'Poppy Grower Died — Demon Info', reminderText: 'Demon wakes to learn Minions.', wraithAlert: wraithActive });
+      }
       queue.push({ type: 'system', slotId: 'dawn', title: `Night ${state.nightNumber} — Dawn`, reminderText: 'Resolve night deaths & wake the town.' });
       continue;
     }
@@ -130,12 +143,27 @@ export function buildNightQueue(state) {
 
     const holders = getSlotHolders(state, slotId);
     const activeHolders = holders.filter(({ seat, isSimulated }) => {
+      // Marionette never wakes for Minion-confirming slots
+      if (isUnawareEvil(seat) && !isSimulated) return false;
       if (isSimulated) return isActuallyAlive(seat);
       if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild', 'ravenkeeper', 'sage', 'farmer', 'banshee'].includes(slotId)) {
         return seat.pendingNightDeathTrigger && (seat.pendingTriggerAbilities || [seat.trueCharacterId]).includes(slotId);
       }
       if (slotId === 'choirboy') {
         return isActuallyAlive(seat) && Boolean(state.nightState.kingKilledByDemonTonight);
+      }
+      if (slotId === 'king') {
+        const deadCount = state.seats.filter((s) => !registersAsAlive(s)).length;
+        const aliveCount = state.seats.filter((s) => registersAsAlive(s)).length;
+        const levOrRiot = state.seats.some((s) => (s.trueCharacterId === 'leviathan' || s.trueCharacterId === 'riot') && isActuallyAlive(s));
+        return isActuallyAlive(seat) && (deadCount >= aliveCount || (levOrRiot && deadCount >= 1));
+      }
+      if (slotId === 'witch') {
+        return isActuallyAlive(seat) && getRegistersAliveTotal(state).length > 3;
+      }
+      if (slotId === 'bountyhunter') {
+        if (!isActuallyAlive(seat)) return false;
+        return isFirst || Boolean(state.nightState.bountyHunterKnownDied);
       }
       if (slotId === 'scarletwoman') return false;
       return isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability');
@@ -184,8 +212,8 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   const trueDef = getCharDef(state.script, seat.trueCharacterId);
   const isTrueTownsfolk = trueDef?.team === 'townsfolk';
   const droisoned = isDroisoned(state, seat) || seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette';
-  const vortoxActive = state.seats.some((s) => s.trueCharacterId === 'vortox' && isActuallyAlive(s) && hasAbility(state, s)) &&
-    !(seat.reminders || []).some((r) => r.text === 'Sober & Healthy');
+  const baristaSober = (seat.reminders || []).some((r) => r.text === 'Sober & Healthy');
+  const vortoxActive = state.seats.some((s) => s.trueCharacterId === 'vortox' && isActuallyAlive(s) && hasAbility(state, s)) && !baristaSober;
 
   const vortoxMustBeFalse = vortoxActive && isTrueTownsfolk;
   const unrestricted = droisoned || vortoxMustBeFalse;
@@ -254,7 +282,24 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     return makeNumericResult([abnormalCount], 0, Math.max(0, state.seats.length - 1));
   }
 
-  if (roleId === 'flowergirl' || roleId === 'towncrier' || roleId === 'fortuneteller' || roleId === 'seamstress') {
+  if (roleId === 'juggler') {
+    const guesses = state.dayState.jugglerGuesses || [];
+    let minC = 0, maxC = 0;
+    for (const g of guesses) {
+      const target = state.seats[g.seatIndex];
+      if (!target) continue;
+      const regs = getPossibleRegistrations(state, target);
+      const exact = target.trueCharacterId === g.charId;
+      const misreg = regs.teams.has(getCharDef(state.script, g.charId)?.team) && !exact;
+      if (exact) { minC++; maxC++; }
+      else if (misreg) { maxC++; }
+    }
+    const vals = [];
+    for (let x = minC; x <= maxC; x++) vals.push(x);
+    return makeNumericResult(vals, 0, Math.min(5, Math.max(0, guesses.length)));
+  }
+
+  if (roleId === 'flowergirl' || roleId === 'towncrier' || roleId === 'fortuneteller' || roleId === 'seamstress' || roleId === 'villageidiot') {
     let trueSet = new Set(['Yes', 'No']);
     if (roleId === 'fortuneteller' && pickedSeats.length === 2) {
       trueSet = computeFortuneTellerTruth(state, pickedSeats);
@@ -266,20 +311,27 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     } else if (roleId === 'towncrier') {
       const nommed = state.dayState.nominationsToday.some((n) => n.minionNominated);
       trueSet = new Set([nommed ? 'Yes' : 'No']);
+    } else if (roleId === 'villageidiot' && pickedSeats.length === 1) {
+      const regs = getPossibleRegistrations(state, pickedSeats[0]);
+      trueSet = new Set();
+      if (regs.alignments.has('good')) trueSet.add('Good');
+      if (regs.alignments.has('evil')) trueSet.add('Evil');
+      const opts = ['Good', 'Evil'].map((v) => ({
+        value: v,
+        label: vortoxMustBeFalse && trueSet.has(v) ? `${v} (TRUE — Forbidden by Vortox)` : v,
+        isTrue: trueSet.has(v),
+        forbidden: vortoxMustBeFalse && trueSet.has(v)
+      }));
+      return { kind: 'alignment', options: unrestricted ? opts : opts.filter((o) => o.isTrue), vortoxMustBeFalse, droisoned, allowOverride: true };
     }
+
     const options = ['Yes', 'No'].map((v) => ({
       value: v,
       label: vortoxMustBeFalse && trueSet.has(v) ? `${v} (TRUE — Forbidden by Vortox)` : v,
       isTrue: trueSet.has(v),
       forbidden: vortoxMustBeFalse && trueSet.has(v)
     }));
-    return {
-      kind: 'yesno',
-      options: unrestricted ? options : options.filter((o) => o.isTrue),
-      vortoxMustBeFalse,
-      droisoned,
-      allowOverride: true
-    };
+    return { kind: 'yesno', options: unrestricted ? options : options.filter((o) => o.isTrue), vortoxMustBeFalse, droisoned, allowOverride: true };
   }
 
   if (roleId === 'shugenja') {
@@ -307,29 +359,77 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     };
   }
 
-  const scriptRoleOptions = (state.script?.charIds || []).map((cid) => {
-    const cdef = getCharDef(state.script, cid);
-    const reason = bluffReasonMap.get(cid) || accusedReasonMap.get(cid) || null;
-    let isTrue = false;
-    if (pickedSeats.length === 1) {
-      const t = pickedSeats[0];
-      const regs = getPossibleRegistrations(state, t);
-      isTrue = t.trueCharacterId === cid || (regs.teams.has(cdef.team) && t.trueCharacterId !== cid);
-    } else if (roleId === 'undertaker') {
-      isTrue = (state.nightState.executedAndDiedToday || []).some((idx) => state.seats[idx]?.trueCharacterId === cid);
+  // Washerwoman / Librarian / Investigator / Noble / Knight / Steward / Bounty Hunter / Balloonist
+  const validRoleTeams = roleId === 'washerwoman'
+    ? new Set(['townsfolk'])
+    : roleId === 'librarian'
+    ? new Set(['outsider'])
+    : roleId === 'investigator'
+    ? new Set(['minion'])
+    : null;
+
+  const validSeatHints = {};
+  if (roleId === 'steward') {
+    for (const s of state.seats) validSeatHints[s.seatIndex] = getPossibleRegistrations(state, s).alignments.has('good');
+  } else if (roleId === 'bountyhunter') {
+    for (const s of state.seats) validSeatHints[s.seatIndex] = getPossibleRegistrations(state, s).alignments.has('evil');
+  } else if (roleId === 'knight') {
+    for (const s of state.seats) validSeatHints[s.seatIndex] = !getPossibleRegistrations(state, s).teams.has('demon');
+  } else if (roleId === 'balloonist') {
+    for (const s of state.seats) {
+      const t = getCharDef(state.script, s.trueCharacterId)?.team;
+      validSeatHints[s.seatIndex] = !seat.balloonistLastType || t !== seat.balloonistLastType;
     }
-    return {
-      value: cid,
-      label: `${cdef?.name || cid}${isTrue ? ' ★' : ''}${reason ? ` (${reason})` : ''}`,
-      team: cdef?.team,
-      isTrue,
-      recommendedReason: !isTrue ? reason : null
-    };
-  });
+  }
+
+  const scriptRoleOptions = (state.script?.charIds || [])
+    .filter((cid) => !validRoleTeams || validRoleTeams.has(getCharDef(state.script, cid)?.team))
+    .map((cid) => {
+      const cdef = getCharDef(state.script, cid);
+      const reason = bluffReasonMap.get(cid) || accusedReasonMap.get(cid) || null;
+      let isTrue = false;
+      if (pickedSeats.length >= 1) {
+        isTrue = pickedSeats.some((t) => {
+          const regs = getPossibleRegistrations(state, t);
+          if (t.trueCharacterId === cid) return true;
+          if (t.trueCharacterId === 'hermit' && cdef?.team === 'outsider' && roleId === 'librarian') return true;
+          if (regs.teams.has(cdef?.team) && t.trueCharacterId !== cid) return true;
+          return false;
+        });
+      } else if (roleId === 'undertaker') {
+        isTrue = (state.nightState.executedAndDiedToday || []).some((idx) => state.seats[idx]?.trueCharacterId === cid);
+      } else if (validRoleTeams) {
+        isTrue = state.seats.some((t) => {
+          const regs = getPossibleRegistrations(state, t);
+          return t.trueCharacterId === cid || (t.trueCharacterId === 'hermit' && cdef?.team === 'outsider') || regs.teams.has(cdef?.team);
+        });
+      }
+      return {
+        value: cid,
+        label: `${cdef?.name || cid}${isTrue ? ' ★' : ''}${reason ? ` (${reason})` : ''}`,
+        team: cdef?.team,
+        isTrue,
+        recommendedReason: !isTrue ? reason : null
+      };
+    });
+
+  if (roleId === 'librarian') {
+    const zeroOutsiders = !state.seats.some((s) => getPossibleRegistrations(state, s).teams.has('outsider'));
+    if (unrestricted || zeroOutsiders) {
+      scriptRoleOptions.unshift({
+        value: 'zero_outsiders',
+        label: zeroOutsiders && vortoxMustBeFalse ? '0 Outsiders (TRUE — Forbidden by Vortox)' : '0 Outsiders',
+        team: 'outsider',
+        isTrue: zeroOutsiders,
+        forbidden: zeroOutsiders && vortoxMustBeFalse
+      });
+    }
+  }
 
   return {
     kind: 'role_or_multi',
     roleOptions: scriptRoleOptions,
+    validSeatHints,
     vortoxMustBeFalse,
     droisoned,
     allowOverride: true

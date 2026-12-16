@@ -3,17 +3,20 @@ import { getCharDef } from '../scriptLoader.js';
 import { getSettings, uid } from '../storage.js';
 import { unlockAudio, playTimerAlarm, wakeLock } from '../hardware.js';
 import {
-  isActuallyAlive,
   registersAsAlive,
   hasAbility,
   checkNominationHooks,
   resolveVoteTally,
   resolveDayExecution,
+  resolveSlayerShot,
+  ferrymanRestoreVotes,
+  matronSwapSeats,
+  bigWigKillDefender,
   checkWinConditions,
   attemptKill,
   expireReminders,
   isClosedEyesVotingActive,
-  isLoricActive
+  isFabledActive
 } from '../engine.js';
 import { generateGrimReveal } from '../revealGenerator.js';
 import { registerScreen, navigate, showToast, openModal, closeModal, escapeHtml } from './router.js';
@@ -42,7 +45,6 @@ function formatMMSS(sec) {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
-// ---------- 1. Day Phase: Timers, Checklist, Day Events, Nominations & Executions ----------
 function renderDayScreen(root) {
   const state = store.state;
   if (!state) return navigate('menu');
@@ -65,7 +67,6 @@ function renderDayScreen(root) {
 
     layout.innerHTML = `
       <div style="padding:10px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
-        <!-- Timers Banner -->
         <div class="timer-banner">
           <div>
             <div style="display:flex;gap:4px;margin-bottom:4px;">
@@ -85,7 +86,6 @@ function renderDayScreen(root) {
           </div>
         </div>
 
-        <!-- On The Block & Nomination Launcher -->
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
             <div>
@@ -120,18 +120,17 @@ function renderDayScreen(root) {
           ` : ''}
         </div>
 
-        <!-- End of Day Resolution -->
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${!isPlayerMode ? `
             <button id="btn-end-day-exec" class="btn btn-evil btn-lg" style="flex:1;">
               ${onBlock && !onBlock.tied ? `🪓 End Day & Execute ${escapeHtml(s.seats[onBlock.seatIndex]?.name)}` : '🌙 End Day (No Execution)'}
             </button>
             <button id="btn-begin-night-direct" class="btn btn-good">🌙 Night ${s.nightNumber + 1}</button>
+            ${isFabledActive(s, 'ferryman') ? `<button id="btn-ferryman" class="btn btn-sm btn-warn">🪙 Ferryman Restore Votes</button>` : ''}
           ` : ''}
         </div>
       </div>
 
-      <!-- Right Sidebar: Checklist & Day Event Logger -->
       <aside class="grim-sidebar" style="width:100%;">
         <button id="btn-log-day-event" class="btn btn-sm btn-primary">+ Log Day Event</button>
         ${!isPlayerMode ? `
@@ -158,7 +157,6 @@ function renderDayScreen(root) {
       </aside>
     `;
 
-    // Timer Engine Controls
     const syncDigits = () => {
       const el = layout.querySelector('#day-timer-digits');
       if (el && store.state) el.textContent = formatMMSS(store.state.dayState.timers.remaining);
@@ -228,8 +226,12 @@ function renderDayScreen(root) {
     };
 
     layout.querySelector('#d-to-grim').onclick = () => navigate('grim');
+    layout.querySelector('#btn-ferryman')?.addEventListener('click', () => {
+      store.commit((d) => ferrymanRestoreVotes(d));
+      showToast('Ferryman: All dead players regained their ghost vote!');
+      draw();
+    });
 
-    // Nomination & Exile Launchers
     const launchVote = (isExile) => {
       const nomBy = layout.querySelector('#nom-by').value;
       const nomTarget = layout.querySelector('#nom-target').value;
@@ -244,7 +246,6 @@ function renderDayScreen(root) {
         if (nominee.isTraveller) return showToast('Use Exile (not Execute) for Travellers!');
       }
 
-      // Pause nomination timer while voting
       stopTimerInterval();
       const wasRunning = s.dayState.timers.running;
       store.commit((d) => {
@@ -254,10 +255,10 @@ function renderDayScreen(root) {
 
       const triggers = isExile ? [] : checkNominationHooks(store.state, nominator, nominee);
       for (const trig of triggers) {
-        if (trig.type === 'WITCH_KILL' || trig.type === 'GOLEM_KILL' || trig.type === 'VIRGIN_EXECUTE' || trig.type === 'RIOT_INSTANT_EXEC') {
+        if (['WITCH_KILL', 'GOLEM_KILL', 'VIRGIN_EXECUTE', 'RIOT_INSTANT_EXEC'].includes(trig.type)) {
           showToast(trig.message, 4500);
           store.commit((d) => {
-            attemptKill(d, d.seats[trig.targetSeatIndex], { cause: trig.type });
+            attemptKill(d, d.seats[trig.targetSeatIndex], { cause: trig.type === 'VIRGIN_EXECUTE' ? 'execution' : trig.type });
           });
           if (trig.endsDay) {
             const win = checkWinConditions(store.state, { endOfDay: true });
@@ -279,7 +280,6 @@ function renderDayScreen(root) {
     layout.querySelector('#btn-start-nom').onclick = () => launchVote(false);
     layout.querySelector('#btn-start-exile').onclick = () => launchVote(true);
 
-    // End Day & Execute
     layout.querySelector('#btn-end-day-exec')?.addEventListener('click', () => {
       stopTimerInterval();
       let execMsgs = [];
@@ -319,7 +319,6 @@ function renderDayScreen(root) {
       navigate('night');
     });
 
-    // Checklist wiring
     layout.querySelectorAll('[data-chk-idx]').forEach((cb) => {
       cb.onchange = () => {
         store.commit((d) => { d.dayState.checklist[Number(cb.dataset.chkIdx)].done = cb.checked; });
@@ -349,7 +348,6 @@ function renderDayScreen(root) {
   root.appendChild(layout);
 }
 
-// ---------- 2. Clockwise Swipe-to-Vote Screen ----------
 function renderSwipeVoteScreen(root) {
   const s = store.state;
   if (!s || !activeVoteContext) return navigate('day');
@@ -357,25 +355,21 @@ function renderSwipeVoteScreen(root) {
   const nominee = s.seats[nomineeIdx];
   const n = s.seats.length;
 
-  // Build clockwise order starting left of nominee, ending on nominee
   const orderIndices = [];
   for (let offset = 1; offset <= n; offset++) {
     orderIndices.push((nomineeIdx + offset) % n);
   }
 
   let cursor = 0;
-  const votesCollected = []; // { seatIndex, votes }
+  const votesCollected = [];
   const screen = document.createElement('div');
   screen.className = 'swipe-vote-stage';
 
   const recordVote = (count) => {
     votesCollected.push({ seatIndex: orderIndices[cursor], votes: count });
     cursor += 1;
-    if (cursor >= orderIndices.length) {
-      finishVote();
-    } else {
-      draw();
-    }
+    if (cursor >= orderIndices.length) finishVote();
+    else draw();
   };
 
   const finishVote = () => {
@@ -406,7 +400,6 @@ function renderSwipeVoteScreen(root) {
           }
         }
       }
-      // Post-nomination timer 10-second floor rule!
       if (d.dayState.timers.stage === 'nomination' && d.dayState.timers.remaining < 10) {
         d.dayState.timers.remaining = 10;
       }
@@ -481,7 +474,6 @@ function renderSwipeVoteScreen(root) {
   root.appendChild(screen);
 }
 
-// ---------- 3. + Log Day Event Modal ----------
 function openDayEventLoggerModal() {
   const s = store.state;
   openModal({
@@ -489,50 +481,72 @@ function openDayEventLoggerModal() {
     bodyHtml: `
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
         <select id="de-type">
-          <option value="slayer">Slayer Shot</option>
+          <option value="slayer">Slayer Shot (Resolves Kill!)</option>
           <option value="gossip">Gossip Statement</option>
-          <option value="savant">Savant Visit (2 Statements)</option>
+          <option value="savant">Savant Visit</option>
           <option value="artist">Artist Question</option>
           <option value="fisherman">Fisherman Advice</option>
           <option value="juggler">Juggler Guesses</option>
           <option value="yaggababble">Yaggababble Phrase (+1)</option>
           <option value="psychopath">Psychopath Day Kill</option>
+          <option value="bigwig">Big Wig Kill Defender (Non-Exec)</option>
+          <option value="matron">Matron Swap Seats (Actor + Target)</option>
           <option value="damsel_guess">Minion Guesses Damsel</option>
           <option value="note">General Day Note</option>
         </select>
         <select id="de-seat">
-          ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
+          ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)} (Actor)</option>`).join('')}
         </select>
       </div>
-      <textarea id="de-txt" rows="3" placeholder="Details / statement / target..." style="width:100%;margin-top:8px;"></textarea>
+      <select id="de-target" style="width:100%;margin-top:8px;">
+        <option value="">-- Target Seat (if applicable) --</option>
+        ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
+      </select>
+      <textarea id="de-txt" rows="3" placeholder="Details / statement..." style="width:100%;margin-top:8px;"></textarea>
       <label style="display:flex;align-items:center;gap:6px;margin-top:6px;">
         <input id="de-flag" type="checkbox" style="min-height:auto;" /> Trigger / Statement True / Success
       </label>
     `,
-    footerHtml: `<button id="de-save" class="btn btn-primary">Record Event</button>`,
+    footerHtml: `<button id="de-save" class="btn btn-primary">Record &amp; Apply</button>`,
     onMount: (m) => {
       m.querySelector('#de-save').onclick = () => {
         const type = m.querySelector('#de-type').value;
         const seatIdx = Number(m.querySelector('#de-seat').value);
-        const targetSeat = s.seats[seatIdx];
+        const tgtRaw = m.querySelector('#de-target').value;
+        const tgtIdx = tgtRaw === '' ? null : Number(tgtRaw);
         const txt = m.querySelector('#de-txt').value.trim();
         const flag = m.querySelector('#de-flag').checked;
 
+        let winCheck = null;
         store.commit((d) => {
+          const actorSeat = d.seats[seatIdx];
+          const targetSeat = tgtIdx != null ? d.seats[tgtIdx] : null;
           if (type === 'yaggababble') d.nightState.yaggababblePhrasesToday += 1;
-          const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${targetSeat?.name}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
+          if (type === 'slayer' && targetSeat) {
+            const res = resolveSlayerShot(d, actorSeat, targetSeat);
+            res.events.forEach((ev) => showToast(ev.message));
+            winCheck = checkWinConditions(d);
+          } else if (type === 'psychopath' && targetSeat) {
+            attemptKill(d, targetSeat, { cause: 'psychopath', sourceSeat: actorSeat });
+            winCheck = checkWinConditions(d);
+          } else if (type === 'bigwig' && targetSeat) {
+            bigWigKillDefender(d, targetSeat);
+            winCheck = checkWinConditions(d);
+          } else if (type === 'matron' && targetSeat) {
+            matronSwapSeats(d, seatIdx, tgtIdx);
+          }
+          const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${actorSeat?.name}${targetSeat ? ` -> ${targetSeat.name}` : ''}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
           d.dayState.dayEvents.push(summary);
           d.timeline.push({ phaseLabel: `Day ${d.dayNumber}`, seatIndex: seatIdx, text: summary });
         });
         closeModal();
-        showToast('Day event logged!');
-        navigate('day');
+        if (winCheck) openEndGameModal(winCheck);
+        else navigate('day');
       };
     }
   });
 }
 
-// ---------- 4. Grim Reveal Narrative View ----------
 function renderGrimRevealScreen(root) {
   const s = store.state;
   if (!s) return navigate('menu');

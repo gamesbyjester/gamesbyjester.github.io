@@ -44,7 +44,6 @@ export function validateBagSetup(state) {
   const selectedIds = Object.keys(counts).filter((id) => counts[id] > 0);
   const hasId = (id) => (counts[id] || 0) > 0;
 
-  // Check Alchemist/Boffin setup pre-picks
   const extraSetupIds = [];
   if (hasId('alchemist') && state.bagConfig.alchemistMinionId) extraSetupIds.push(state.bagConfig.alchemistMinionId);
   if (hasId('boffin') && state.bagConfig.boffinGoodId) extraSetupIds.push(state.bagConfig.boffinGoodId);
@@ -63,7 +62,7 @@ export function validateBagSetup(state) {
     if (id === 'summoner') { minD = 0; maxD = 0; }
     if (id === 'kazali' || id === 'lordoftyphon') {
       if (id === 'lordoftyphon') { minM += 1; maxM += 1; }
-      minM = 0; // Minions assigned Night 1 instead of drawn from bag
+      minM = 0;
     }
     if (id === 'atheist') { noEvil = true; allowGoodDup = true; minM = 0; maxM = 0; minD = 0; maxD = 0; }
     if (id === 'legion') { minM = 0; maxM = 0; minD = Math.ceil(N * 0.51); maxD = N - 1; }
@@ -71,7 +70,6 @@ export function validateBagSetup(state) {
     if (id === 'choirboy' && !hasId('king')) warnings.push('Choirboy is selected: [+the King] should be included.');
   }
 
-  // Hermit on script can remove itself (-1 O)
   if ((state.script?.charIds || []).includes('hermit') && !hasId('hermit')) {
     minO -= 1;
   }
@@ -81,7 +79,6 @@ export function validateBagSetup(state) {
   minO = Math.max(0, minO);
   maxO = Math.max(minO, Math.min(N - minM - minD, maxO));
 
-  // Tally selected characters by team
   let selT = 0, selO = 0, selM = 0, selD = 0, total = 0;
   for (const [id, qty] of Object.entries(counts)) {
     if (!qty) continue;
@@ -102,7 +99,6 @@ export function validateBagSetup(state) {
     }
   }
 
-  // Heretic single-jinxed-in-play warning
   if (hasId('heretic')) {
     for (const jId of ['baron', 'godfather', 'lleech', 'pithag', 'spy', 'widow']) {
       if (hasId(jId)) warnings.push(`Djinn Jinx: Only 1 of Heretic and ${getCharDef(state.script, jId)?.name} can be in play!`);
@@ -131,7 +127,6 @@ export function validateBagSetup(state) {
   };
 }
 
-// Shuffle / Random Bag Generator (respects pinned roles & distribution modifiers)
 export function generateRandomBag(state) {
   const N = state.seats.filter((s) => !s.isTraveller).length;
   const pinned = new Set(state.bagConfig?.pinnedIds || []);
@@ -160,7 +155,6 @@ export function generateRandomBag(state) {
   let targetM = base.minion;
   let targetO = base.outsider;
 
-  // Pick Demon first if not pinned
   const currentD = [...chosen].filter((id) => getCharDef(state.script, id)?.team === 'demon').length;
   if (!chosen.has('atheist') && !chosen.has('summoner') && !chosen.has('lilmonsta') && currentD < targetD) {
     const d = pick(byTeam.demon, chosen);
@@ -172,7 +166,6 @@ export function generateRandomBag(state) {
   if (chosen.has('kazali') || chosen.has('lordoftyphon')) { targetM = 0; }
   if (chosen.has('atheist')) { targetD = 0; targetM = 0; }
 
-  // Pick Minions
   while ([...chosen].filter((id) => getCharDef(state.script, id)?.team === 'minion').length < targetM) {
     const m = pick(byTeam.minion, chosen);
     if (!m) break;
@@ -180,7 +173,6 @@ export function generateRandomBag(state) {
     chosen.add(m);
   }
 
-  // Apply setup modifiers on Outsiders
   if (chosen.has('baron')) targetO += 2;
   if (chosen.has('fanggu')) targetO += 1;
   if (chosen.has('vigormortis')) targetO -= 1;
@@ -189,7 +181,6 @@ export function generateRandomBag(state) {
   if (isFabledActive(state, 'sentinel')) targetO += [-1, 0, 1][Math.floor(Math.random() * 3)];
   targetO = Math.max(0, Math.min(N - targetM - targetD, targetO));
 
-  // Huntsman / Choirboy required inclusions
   if (chosen.has('huntsman') && !chosen.has('damsel') && byTeam.outsider.includes('damsel')) {
     counts.damsel = 1; chosen.add('damsel');
   }
@@ -197,7 +188,6 @@ export function generateRandomBag(state) {
     counts.king = 1; chosen.add('king');
   }
 
-  // Pick Outsiders
   while ([...chosen].filter((id) => getCharDef(state.script, id)?.team === 'outsider').length < targetO) {
     const o = pick(byTeam.outsider, chosen);
     if (!o) break;
@@ -205,7 +195,6 @@ export function generateRandomBag(state) {
     chosen.add(o);
   }
 
-  // Fill remaining with Townsfolk
   const totalSoFar = () => Object.values(counts).reduce((a, b) => a + b, 0);
   while (totalSoFar() < N) {
     const t = pick(byTeam.townsfolk, chosen);
@@ -217,12 +206,10 @@ export function generateRandomBag(state) {
   return counts;
 }
 
-// Build Virtual Bag Tokens + Marionette Adjacency Constraint Solver
 export function buildVirtualBagTokens(state) {
   const counts = state.bagConfig?.counts || {};
   const nonTravSeats = state.seats.filter((s) => !s.isTraveller);
 
-  // Build logical character assignments first
   const tokens = [];
   let drunkQueue = [...(state.bagConfig?.drunkPerceivedIds || [])];
 
@@ -245,33 +232,39 @@ export function buildVirtualBagTokens(state) {
     }
   }
 
-  // Shuffle randomly
   for (let i = tokens.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [tokens[i], tokens[j]] = [tokens[j], tokens[i]];
   }
 
-  // Smart constraint-cheating for Marionette: guarantee Marionette lands adjacent to a Demon!
   const marioIdx = tokens.findIndex((t) => t.trueId === 'marionette');
   const demonIdx = tokens.findIndex((t) => getCharDef(state.script, t.trueId)?.team === 'demon');
+  let needsMinionSwapFallback = false;
+
   if (marioIdx >= 0 && demonIdx >= 0 && nonTravSeats.length >= 3) {
     const n = nonTravSeats.length;
-    const neighborPos = Math.random() < 0.5 ? (demonIdx + 1) % n : (demonIdx - 1 + n) % n;
-    [tokens[marioIdx], tokens[neighborPos]] = [tokens[neighborPos], tokens[marioIdx]];
+    const cw = (demonIdx + 1) % n;
+    const ccw = (demonIdx - 1 + n) % n;
+    const isGoodTok = (t) => t && t.alignment === 'good';
+    if (isGoodTok(tokens[cw])) {
+      [tokens[marioIdx], tokens[cw]] = [tokens[cw], tokens[marioIdx]];
+    } else if (isGoodTok(tokens[ccw])) {
+      [tokens[marioIdx], tokens[ccw]] = [tokens[ccw], tokens[marioIdx]];
+    } else {
+      needsMinionSwapFallback = true;
+    }
   }
 
-  // Assign hidden target token per non-Traveller seat; displayed bag items remain shuffled visually
   const seatAssignments = {};
   nonTravSeats.forEach((s, idx) => {
     if (tokens[idx]) seatAssignments[s.seatIndex] = tokens[idx];
   });
 
-  return { nonTravSeats, seatAssignments };
+  return { nonTravSeats, seatAssignments, needsMinionSwapFallback };
 }
 
 export function getValidDemonBluffs(state) {
   const allowDupes = isLoricActive(state, 'pope');
-  // Characters genuinely in play (Drunk/Marionette's PERCEIVED roles are technically NOT in play!)
   const inPlayTrue = new Set(state.seats.map((s) => s.trueCharacterId).filter(Boolean));
   return (state.script?.charIds || []).filter((id) => {
     const def = getCharDef(state.script, id);

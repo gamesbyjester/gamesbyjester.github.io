@@ -3,26 +3,67 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BotC Grimoire Rules Verification Suite</title>
+  <title>BotC Grimoire Comprehensive Rules Verification Suite</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #090c14; color: #f8fafc; padding: 20px; }
+    body { font-family: system-ui, sans-serif; background: #090c14; color: #f8fafc; padding: 16px; margin: 0; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .btn { padding: 6px 10px; border-radius: 8px; border: 1px solid #3e4e76; background: #1a2135; color: #f3f6fc; cursor: pointer; font-size: 12px; font-weight: 600; }
+    .btn.active { background: #6d28d9; border-color: #a855f7; }
     .pass { color: #4ade80; }
     .fail { color: #f87171; }
-    .item { padding: 8px 12px; margin: 6px 0; background: #121725; border-radius: 8px; border: 1px solid #28324d; }
+    .item { padding: 7px 11px; margin: 5px 0; background: #121725; border-radius: 8px; border: 1px solid #28324d; font-size: 13px; }
+    .cat { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: #1e293b; color: #94a3b8; margin-right: 6px; }
   </style>
 </head>
 <body>
-  <h1>BotC Rules &amp; Regression Suite</h1>
-  <div id="summary"></div>
+  <div class="header">
+    <div>
+      <h1 style="margin:0;">BotC Comprehensive Verification Suite</h1>
+      <div id="summary" style="margin-top:4px;font-weight:700;"></div>
+    </div>
+    <a href="index.html" class="btn">← Return to App</a>
+  </div>
+  <div id="filters" class="filters"></div>
   <div id="results"></div>
+
   <script type="module">
     import { runAllTests } from './js/tests.js';
-    const res = runAllTests();
-    const passed = res.filter((r) => r.pass).length;
-    document.getElementById('summary').innerHTML = `<h2>${passed} / ${res.length} Tests Passed</h2>`;
-    document.getElementById('results').innerHTML = res
-      .map((r) => `<div class="item ${r.pass ? 'pass' : 'fail'}"><strong>${r.pass ? '✓ PASS' : '✗ FAIL'}</strong> — ${r.name}${r.error ? `<br><small>${r.error}</small>` : ''}</div>`)
-      .join('');
+
+    const all = runAllTests();
+    const passed = all.filter((r) => r.pass).length;
+    const summaryEl = document.getElementById('summary');
+    summaryEl.innerHTML = `<span class="${passed === all.length ? 'pass' : 'fail'}">${passed} / ${all.length} Tests Passed</span>`;
+
+    const cats = ['All', 'Failed Only', ...new Set(all.map((r) => r.category))];
+    let activeCat = 'All';
+
+    const render = () => {
+      document.getElementById('filters').innerHTML = cats
+        .map((c) => `<button class="btn ${activeCat === c ? 'active' : ''}" data-cat="${c}">${c}</button>`)
+        .join('');
+
+      document.querySelectorAll('[data-cat]').forEach((b) => {
+        b.onclick = () => { activeCat = b.dataset.cat; render(); };
+      });
+
+      const list = all.filter((r) => {
+        if (activeCat === 'All') return true;
+        if (activeCat === 'Failed Only') return !r.pass;
+        return r.category === activeCat;
+      });
+
+      document.getElementById('results').innerHTML = list
+        .map((r) => `
+          <div class="item ${r.pass ? 'pass' : 'fail'}">
+            <span class="cat">${r.category}</span>
+            <strong>${r.pass ? '✓ PASS' : '✗ FAIL'}</strong> — ${r.name}
+            ${r.error ? `<div style="margin-top:4px;color:#fca5a5;"><small>${r.error}</small></div>` : ''}
+          </div>
+        `)
+        .join('') || '<p>No items in this filter.</p>';
+    };
+    render();
   </script>
 </body>
 </html>
