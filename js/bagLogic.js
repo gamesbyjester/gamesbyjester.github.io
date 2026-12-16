@@ -24,6 +24,7 @@ export function validateBagSetup(state) {
   const nonTravs = state.seats.filter((s) => !s.isTraveller);
   const N = nonTravs.length;
   const counts = state.bagConfig?.counts || {};
+  const lilMonstaActive = Boolean(state.bagConfig?.lilMonstaActive || (counts.lilmonsta || 0) > 0);
   const warnings = [];
 
   if (N < 5) {
@@ -35,6 +36,7 @@ export function validateBagSetup(state) {
   let maxO = base.outsider;
   let minM = base.minion;
   let maxM = base.minion;
+  let inPlayMinions = base.minion;
   let minD = base.demon;
   let maxD = base.demon;
   let noEvil = false;
@@ -50,6 +52,14 @@ export function validateBagSetup(state) {
 
   const activeSetupIds = [...selectedIds, ...extraSetupIds];
 
+  if (lilMonstaActive) {
+    minM += 1;
+    maxM += 1;
+    inPlayMinions += 1;
+    minD = 0;
+    maxD = 0;
+  }
+
   for (const id of activeSetupIds) {
     if (id === 'baron') { minO += 2; maxO += 2; }
     if (id === 'fanggu') { minO += 1; maxO += 1; }
@@ -58,14 +68,18 @@ export function validateBagSetup(state) {
     if (id === 'balloonist') { maxO += 1; }
     if (id === 'hermit') { minO -= 1; }
     if (id === 'xaan' || id === 'kazali' || id === 'lordoftyphon') { arbitraryO = true; }
-    if (id === 'lilmonsta') { minM += 1; maxM += 1; minD = 0; maxD = 0; }
     if (id === 'summoner') { minD = 0; maxD = 0; }
-    if (id === 'kazali' || id === 'lordoftyphon') {
-      if (id === 'lordoftyphon') { minM += 1; maxM += 1; }
+    if (id === 'kazali') {
       minM = 0;
+      maxM = 0;
     }
-    if (id === 'atheist') { noEvil = true; allowGoodDup = true; minM = 0; maxM = 0; minD = 0; maxD = 0; }
-    if (id === 'legion') { minM = 0; maxM = 0; minD = Math.ceil(N * 0.51); maxD = N - 1; }
+    if (id === 'lordoftyphon') {
+      inPlayMinions += 1;
+      minM = 0;
+      maxM = 0;
+    }
+    if (id === 'atheist') { noEvil = true; allowGoodDup = true; minM = 0; maxM = 0; inPlayMinions = 0; minD = 0; maxD = 0; }
+    if (id === 'legion') { minM = 0; maxM = 0; inPlayMinions = 0; minD = Math.ceil(N * 0.51); maxD = N - 1; }
     if (id === 'huntsman' && !hasId('damsel')) warnings.push('Huntsman is selected: [+the Damsel] should be included.');
     if (id === 'choirboy' && !hasId('king')) warnings.push('Choirboy is selected: [+the King] should be included.');
   }
@@ -82,6 +96,7 @@ export function validateBagSetup(state) {
   let selT = 0, selO = 0, selM = 0, selD = 0, total = 0;
   for (const [id, qty] of Object.entries(counts)) {
     if (!qty) continue;
+    if (id === 'lilmonsta') continue; // bag-disabled: never consumes a physical bag slot
     const def = getCharDef(state.script, id);
     if (!def) continue;
     total += qty;
@@ -110,10 +125,10 @@ export function validateBagSetup(state) {
     warnings.push(`Outsiders: selected ${selO}, expected ${minO === maxO ? minO : `${minO}–${maxO}`}.`);
   }
   if (selM < minM || selM > maxM) {
-    warnings.push(`Minions: selected ${selM}, expected ${minM === maxM ? minM : `${minM}–${maxM}`}.`);
+    warnings.push(`Minions in bag: selected ${selM}, expected ${minM === maxM ? minM : `${minM}–${maxM}`}.`);
   }
   if (selD < minD || selD > maxD) {
-    warnings.push(`Demons: selected ${selD}, expected ${minD === maxD ? minD : `${minD}–${maxD}`}.`);
+    warnings.push(`Demons in bag: selected ${selD}, expected ${minD === maxD ? minD : `${minD}–${maxD}`}.`);
   }
   if (noEvil && (selM + selD > 0)) {
     warnings.push('Atheist in play: Evil characters should be 0.');
@@ -121,7 +136,7 @@ export function validateBagSetup(state) {
 
   return {
     nonTravellerCount: N,
-    expected: { minO, maxO, minM, maxM, minD, maxD, arbitraryO, noEvil },
+    expected: { minO, maxO, minM, maxM, inPlayMinions, minD, maxD, arbitraryO, noEvil, lilMonstaActive },
     selected: { townsfolk: selT, outsider: selO, minion: selM, demon: selD, total },
     warnings
   };
@@ -130,9 +145,11 @@ export function validateBagSetup(state) {
 export function generateRandomBag(state) {
   const N = state.seats.filter((s) => !s.isTraveller).length;
   const pinned = new Set(state.bagConfig?.pinnedIds || []);
+  const lilMonstaActive = Boolean(state.bagConfig?.lilMonstaActive);
   const byTeam = { townsfolk: [], outsider: [], minion: [], demon: [] };
 
   for (const id of state.script.charIds) {
+    if (id === 'lilmonsta') continue;
     const def = getCharDef(state.script, id);
     if (def && byTeam[def.team]) byTeam[def.team].push(id);
   }
@@ -146,22 +163,22 @@ export function generateRandomBag(state) {
   const counts = {};
   const chosen = new Set();
   for (const pid of pinned) {
+    if (pid === 'lilmonsta') continue;
     counts[pid] = (counts[pid] || 0) + 1;
     chosen.add(pid);
   }
 
   const base = getBaseDistribution(N);
-  let targetD = base.demon;
-  let targetM = base.minion;
+  let targetD = lilMonstaActive ? 0 : base.demon;
+  let targetM = lilMonstaActive ? base.minion + 1 : base.minion;
   let targetO = base.outsider;
 
   const currentD = [...chosen].filter((id) => getCharDef(state.script, id)?.team === 'demon').length;
-  if (!chosen.has('atheist') && !chosen.has('summoner') && !chosen.has('lilmonsta') && currentD < targetD) {
+  if (!lilMonstaActive && !chosen.has('atheist') && !chosen.has('summoner') && currentD < targetD) {
     const d = pick(byTeam.demon, chosen);
     if (d) { counts[d] = 1; chosen.add(d); }
   }
 
-  if (chosen.has('lilmonsta')) { targetD = 0; targetM += 1; }
   if (chosen.has('summoner')) { targetD = 0; }
   if (chosen.has('kazali') || chosen.has('lordoftyphon')) { targetM = 0; }
   if (chosen.has('atheist')) { targetD = 0; targetM = 0; }
@@ -214,6 +231,7 @@ export function buildVirtualBagTokens(state) {
   let drunkQueue = [...(state.bagConfig?.drunkPerceivedIds || [])];
 
   for (const [id, qty] of Object.entries(counts)) {
+    if (id === 'lilmonsta') continue;
     for (let i = 0; i < qty; i++) {
       if (id === 'drunk') {
         const fakeTf = drunkQueue.shift() || state.script.charIds.find((c) => getCharDef(state.script, c)?.team === 'townsfolk');

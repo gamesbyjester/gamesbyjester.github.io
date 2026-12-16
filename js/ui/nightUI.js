@@ -8,6 +8,7 @@ import {
   isDroisoned,
   hasAbility,
   isDemonSeat,
+  isPrincessBlockingDemonKill,
   isUnawareEvil,
   getEligibleEvilRecipients,
   isLoricActive,
@@ -186,6 +187,7 @@ function renderNightScreen(root) {
       const isGrimSeer = step.slotId === 'spy' || step.slotId === 'widow';
       const pickedSeats = pickedSeatIndices.map((idx) => state.seats[idx]).filter(Boolean);
       const infoRes = seat ? computeInfoOptions(state, seat, step.slotId, pickedSeats) : { options: [], kind: 'none' };
+      const demonKillBlocked = ns.demonNoKillTonight || isPrincessBlockingDemonKill(state);
 
       mainHtml = `
         <div class="card" style="background:#0a0d16;border-color:#2c354f;">
@@ -205,7 +207,7 @@ function renderNightScreen(root) {
             </div>
           ` : ''}
 
-          ${ns.demonNoKillTonight && getCharDef(state.script, step.slotId)?.team === 'demon' ? `
+          ${demonKillBlocked && getCharDef(state.script, step.slotId)?.team === 'demon' ? `
             <div class="banner banner-good" style="margin-bottom:8px;">Princess / Lycanthrope Active: Demon wakes normally, but does NOT kill tonight!</div>
           ` : ''}
 
@@ -340,6 +342,8 @@ function renderNightScreen(root) {
         expireReminders(d, 'dawn');
         d.nightState.active = false;
         d.nightState.poppyGrowerDiedPendingEvilInfo = false;
+        d.nightState.princessTriggeredBySeat = null;
+        d.nightState.cannibalPrincessTriggeredBySeat = null;
         d.dayNumber += 1;
         d.phase = 'day';
         d.dayState.nominationsToday = [];
@@ -600,7 +604,7 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedMulti) {
       if (chooser && !hasAbility(d, chooser, slot)) {
         chooser.malfunctionedTonight = true;
         showToast('Demon is drunk/poisoned — no kill occurs.');
-      } else if (d.nightState.demonNoKillTonight) {
+      } else if (d.nightState.demonNoKillTonight || isPrincessBlockingDemonKill(d)) {
         showToast('Demon kill blocked (Princess/Lycanthrope).');
       } else {
         for (const t of targets) {

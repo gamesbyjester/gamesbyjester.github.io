@@ -1,4 +1,5 @@
 import { getCharDef } from './scriptLoader.js';
+import { getCanonicalWeight } from './data/nightsheet.js';
 import {
   isActuallyAlive,
   registersAsAlive,
@@ -42,11 +43,11 @@ export function getSlotHolders(state, slotId) {
 
 export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
   const ns = state.nightState;
+  if (slotId === 'poppygrower') return true;
   if (!isFirstNight) {
     if (slotId === 'undertaker' && (ns.executedAndDiedToday || []).length === 0) return true;
     if (slotId === 'godfather' && !ns.outsiderDiedToday) return true;
     if (slotId === 'zombuul' && ns.diedToday) return true;
-    if (slotId === 'poppygrower' && !ns.poppyGrowerDiedPendingEvilInfo) return true;
     if (slotId === 'scarletwoman' && state.seats.filter((s) => !s.isTraveller && isActuallyAlive(s)).length < 5) return true;
     if (slotId === 'witch' && getRegistersAliveTotal(state).length <= 3) return true;
     if (slotId === 'king') {
@@ -80,6 +81,29 @@ export function buildNightQueue(state) {
   const queue = [];
   const wraithActive = state.seats.some((s) => s.trueCharacterId === 'wraith' && isActuallyAlive(s) && hasAbility(state, s));
 
+  // Dynamically insert any active Fabled, Loric, or out-of-script ("All Characters") roles into night order
+  const dynamicExtraIds = new Set([...(state.fabledIds || []), ...(state.loricIds || [])]);
+  for (const s of state.seats) {
+    if (s.trueCharacterId && s.trueCharacterId !== 'unknown') dynamicExtraIds.add(s.trueCharacterId);
+    if (s.perceivedCharacterId && s.perceivedCharacterId !== 'unknown') dynamicExtraIds.add(s.perceivedCharacterId);
+    for (const g of s.gainedAbilityIds || []) dynamicExtraIds.add(g);
+    if (s.boffinGrantedAbilityId) dynamicExtraIds.add(s.boffinGrantedAbilityId);
+  }
+  for (const id of dynamicExtraIds) {
+    if (order.includes(id)) continue;
+    const w = getCanonicalWeight(id, isFirst);
+    if (w === null) continue;
+    let insertAt = order.length;
+    for (let i = 0; i < order.length; i++) {
+      const ow = getCanonicalWeight(order[i], isFirst);
+      if (ow !== null && ow > w) {
+        insertAt = i;
+        break;
+      }
+    }
+    order.splice(insertAt, 0, id);
+  }
+
   const customEntries = Object.entries(state.customNightConfig || {});
   for (const [cid, cfg] of customEntries) {
     if (cfg.wakeMode === 'never') {
@@ -109,7 +133,6 @@ export function buildNightQueue(state) {
       continue;
     }
     if (slotId === 'dawn') {
-      // If Poppy Grower died since last night on Other Nights, Evil learns each other before Dawn!
       if (!isFirst && state.nightState.poppyGrowerDiedPendingEvilInfo && !atheistOn && !torOn && (!isTeensy || toymakerOn)) {
         queue.push({ type: 'minioninfo', slotId: 'minioninfo', title: 'Poppy Grower Died — Minion Info', reminderText: 'Minions (excluding Marionette) wake to learn each other & Demon.', wraithAlert: wraithActive });
         queue.push({ type: 'demoninfo', slotId: 'demoninfo', title: 'Poppy Grower Died — Demon Info', reminderText: 'Demon wakes to learn Minions.', wraithAlert: wraithActive });
@@ -143,8 +166,20 @@ export function buildNightQueue(state) {
 
     const holders = getSlotHolders(state, slotId);
     const activeHolders = holders.filter(({ seat, isSimulated }) => {
-      // Marionette never wakes for Minion-confirming slots
       if (isUnawareEvil(seat) && !isSimulated) return false;
+      if (slotId === 'poppygrower' || slotId === 'scarletwoman') return false;
+      if (slotId === 'godfather') {
+        return (isFirst || Boolean(state.nightState.outsiderDiedToday)) && (isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability'));
+      }
+      if (slotId === 'undertaker') {
+        return !isFirst && (state.nightState.executedAndDiedToday || []).length > 0 && (isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability'));
+      }
+      if (slotId === 'zombuul') {
+        return !isFirst && !state.nightState.diedToday && isActuallyAlive(seat);
+      }
+      if (slotId === 'juggler') {
+        return state.nightNumber === 2 && (isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability'));
+      }
       if (isSimulated) return isActuallyAlive(seat);
       if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild', 'ravenkeeper', 'sage', 'farmer', 'banshee'].includes(slotId)) {
         return seat.pendingNightDeathTrigger && (seat.pendingTriggerAbilities || [seat.trueCharacterId]).includes(slotId);
@@ -165,7 +200,6 @@ export function buildNightQueue(state) {
         if (!isActuallyAlive(seat)) return false;
         return isFirst || Boolean(state.nightState.bountyHunterKnownDied);
       }
-      if (slotId === 'scarletwoman') return false;
       return isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability');
     });
 
@@ -244,9 +278,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     return { kind: 'number', options, vortoxMustBeFalse, droisoned, allowOverride: true };
   };
 
-  if (roleId === 'chef') {
-    return makeNumericResult(computeChefPairs(state), 0, Math.max(1, state.seats.length - 1));
-  }
+  if (roleId === 'chef') return makeNumericResult(computeChefPairs(state), 0, Math.max(1, state.seats.length - 1));
 
   if (roleId === 'empath') {
     const neighbors = getAliveNeighbors(state, seat.seatIndex);
@@ -264,18 +296,14 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     return makeNumericResult(Array.from(vals), 0, 2);
   }
 
-  if (roleId === 'clockmaker') {
-    return makeNumericResult(computeClockmakerDistances(state), 1, Math.max(1, Math.floor(state.seats.length / 2)));
-  }
+  if (roleId === 'clockmaker') return makeNumericResult(computeClockmakerDistances(state), 1, Math.max(1, Math.floor(state.seats.length / 2)));
 
   if (roleId === 'oracle') {
     const deadSeats = state.seats.filter((s) => !registersAsAlive(s));
     return makeNumericResult(computeSumOfAlignments(state, deadSeats, 'evil'), 0, Math.max(0, deadSeats.length));
   }
 
-  if (roleId === 'chambermaid') {
-    return makeNumericResult([pickedSeats.filter((p) => p.wokeDueToOwnAbility).length], 0, 2);
-  }
+  if (roleId === 'chambermaid') return makeNumericResult([pickedSeats.filter((p) => p.wokeDueToOwnAbility).length], 0, 2);
 
   if (roleId === 'mathematician') {
     const abnormalCount = state.seats.filter((s) => s.seatIndex !== seat.seatIndex && s.malfunctionedTonight).length;
@@ -290,7 +318,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
       if (!target) continue;
       const regs = getPossibleRegistrations(state, target);
       const exact = target.trueCharacterId === g.charId;
-      const misreg = regs.teams.has(getCharDef(state.script, g.charId)?.team) && !exact;
+      const misreg = regs.misregisteredTeams.has(getCharDef(state.script, g.charId)?.team);
       if (exact) { minC++; maxC++; }
       else if (misreg) { maxC++; }
     }
@@ -299,7 +327,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     return makeNumericResult(vals, 0, Math.min(5, Math.max(0, guesses.length)));
   }
 
-  if (roleId === 'flowergirl' || roleId === 'towncrier' || roleId === 'fortuneteller' || roleId === 'seamstress' || roleId === 'villageidiot') {
+  if (['flowergirl', 'towncrier', 'fortuneteller', 'seamstress', 'villageidiot'].includes(roleId)) {
     let trueSet = new Set(['Yes', 'No']);
     if (roleId === 'fortuneteller' && pickedSeats.length === 2) {
       trueSet = computeFortuneTellerTruth(state, pickedSeats);
@@ -359,7 +387,6 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     };
   }
 
-  // Washerwoman / Librarian / Investigator / Noble / Knight / Steward / Bounty Hunter / Balloonist
   const validRoleTeams = roleId === 'washerwoman'
     ? new Set(['townsfolk'])
     : roleId === 'librarian'
@@ -393,7 +420,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
           const regs = getPossibleRegistrations(state, t);
           if (t.trueCharacterId === cid) return true;
           if (t.trueCharacterId === 'hermit' && cdef?.team === 'outsider' && roleId === 'librarian') return true;
-          if (regs.teams.has(cdef?.team) && t.trueCharacterId !== cid) return true;
+          if (regs.misregisteredTeams.has(cdef?.team)) return true;
           return false;
         });
       } else if (roleId === 'undertaker') {
@@ -401,7 +428,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
       } else if (validRoleTeams) {
         isTrue = state.seats.some((t) => {
           const regs = getPossibleRegistrations(state, t);
-          return t.trueCharacterId === cid || (t.trueCharacterId === 'hermit' && cdef?.team === 'outsider') || regs.teams.has(cdef?.team);
+          return t.trueCharacterId === cid || (t.trueCharacterId === 'hermit' && cdef?.team === 'outsider') || regs.misregisteredTeams.has(cdef?.team);
         });
       }
       return {

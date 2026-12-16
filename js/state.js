@@ -9,7 +9,6 @@ export function generateOvalPositions(count) {
   const rx = 41;
   const ry = 36;
   for (let i = 0; i < count; i++) {
-    // Start at top (12 o'clock) and proceed clockwise
     const theta = -Math.PI / 2 + (i / Math.max(1, count)) * Math.PI * 2;
     positions.push({
       x: Math.round((cx + rx * Math.cos(theta)) * 100) / 100,
@@ -40,9 +39,10 @@ export function createSeat({
     gainedAbilityIds: [],
     alignment: 'good',
     isDead: false,
-    registersAsDead: false, // Zombuul 1st death
+    registersAsDead: false,
     hasGhostVote: true,
     pendingNightDeathTrigger: false,
+    pendingTriggerAbilities: [],
     droisonSources: [],
     reminders: [],
     bluffs: [],
@@ -60,7 +60,8 @@ export function createSeat({
     hadFirstDay: false,
     courtierDaysLeft: 0,
     organGrinderDrunkTonight: false,
-    boffinGrantedAbilityId: null
+    boffinGrantedAbilityId: null,
+    evilCannotTurnGoodViaAbility: null
   };
 }
 
@@ -83,14 +84,14 @@ export function createNewGameState({ mode = 'st', script, players = [], settings
   return {
     schemaVersion: SCHEMA_VERSION,
     id: uid('gm'),
-    mode, // 'st' | 'player'
+    mode,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     script,
     fabledIds: [...(script.autoFabledIds || [])],
     loricIds: [...(script.autoLoricIds || [])],
     seats,
-    phase: 'grim', // 'grim' | 'bag' | 'vbag' | 'rbag' | 'night' | 'day' | 'vote' | 'reveal' | 'ended'
+    phase: 'grim',
     nightNumber: 0,
     dayNumber: 0,
     globalReminders: [],
@@ -98,6 +99,7 @@ export function createNewGameState({ mode = 'st', script, players = [], settings
     snitchBluffs: {},
     bagConfig: {
       counts: {},
+      lilMonstaActive: false,
       drunkPerceivedIds: [],
       lunaticDemonId: null,
       alchemistMinionId: null,
@@ -111,6 +113,8 @@ export function createNewGameState({ mode = 'st', script, players = [], settings
       stepIndex: 0,
       queue: [],
       demonNoKillTonight: false,
+      princessTriggeredBySeat: null,
+      cannibalPrincessTriggeredBySeat: null,
       arbitraryDeathsTonight: false,
       leviathanPickedIds: [],
       riotPickedIds: [],
@@ -119,6 +123,8 @@ export function createNewGameState({ mode = 'st', script, players = [], settings
       diedToday: false,
       yaggababblePhrasesToday: 0,
       poppyGrowerDiedPendingEvilInfo: false,
+      kingKilledByDemonTonight: false,
+      bountyHunterKnownDied: false,
       goonTriggeredTonight: false,
       acrobatWatches: [],
       pukkaPreviousTargetSeat: null,
@@ -140,6 +146,7 @@ export function createNewGameState({ mode = 'st', script, players = [], settings
       currentOnBlock: null,
       executionsToday: 0,
       goodExecutedTotal: 0,
+      jugglerGuesses: [],
       dayEvents: []
     },
     specialState: {
@@ -150,7 +157,7 @@ export function createNewGameState({ mode = 'st', script, players = [], settings
       storytellerMinionAbilityId: null,
       knavesLyingActive: false,
       fabledUsed: {},
-      playerNotesLog: [] // used heavily in Player Mode
+      playerNotesLog: []
     },
     timeline: [],
     dismissedWarnings: [],
@@ -158,7 +165,6 @@ export function createNewGameState({ mode = 'st', script, players = [], settings
   };
 }
 
-// Compact ID-only serializer (strips redundant static text where possible)
 export function serializeState(state) {
   return JSON.stringify(state);
 }
@@ -170,7 +176,6 @@ export function deserializeState(raw) {
   return parsed;
 }
 
-// Global Undo / Redo Manager (RAM snapshots, locked on player-facing views)
 const MAX_UNDO = 80;
 
 class Store {
@@ -262,7 +267,7 @@ class Store {
     }, 180);
   }
 
-  async createNightBoundaryAutoSave(boundary /* 'start' | 'end' */) {
+  async createNightBoundaryAutoSave(boundary) {
     if (!this.state) return;
     const s = this.state;
     const label = boundary === 'start'

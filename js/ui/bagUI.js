@@ -11,7 +11,6 @@ export function registerBagScreens() {
   registerScreen('rbag', renderRealBag);
 }
 
-// ---------- 1. Bag Builder Screen ----------
 function renderBagBuilder(root) {
   const s = store.state;
   if (!s) return navigate('menu');
@@ -24,18 +23,16 @@ function renderBagBuilder(root) {
     const state = store.state;
     const validation = validateBagSetup(state);
     const counts = state.bagConfig.counts || {};
+    const lilMonstaOn = Boolean(state.bagConfig.lilMonstaActive);
     const pinned = new Set(state.bagConfig.pinnedIds || []);
     const teams = ['townsfolk', 'outsider', 'minion', 'demon'];
 
-    const rosterHtml = teams.map((team) => {
-      const chars = state.script.charIds.map((id) => getCharDef(state.script, id)).filter((c) => c?.team === team);
-      return `
-        <div>
-          <h4 style="margin:0 0 6px 0;text-transform:capitalize;">${team}s (${validation.selected[team]})</h4>
-          <div class="bag-team-grid" data-team-grid="${team}"></div>
-        </div>
-      `;
-    }).join('');
+    const rosterHtml = teams.map((team) => `
+      <div>
+        <h4 style="margin:0 0 6px 0;text-transform:capitalize;">${team}s (${validation.selected[team]})</h4>
+        <div class="bag-team-grid" data-team-grid="${team}"></div>
+      </div>
+    `).join('');
 
     const exp = validation.expected;
     const hasDrunk = (counts.drunk || 0) > 0;
@@ -53,7 +50,8 @@ function renderBagBuilder(root) {
 
         <div class="card" style="padding:8px;font-size:12px;">
           <div>Non-Travellers: <strong>${validation.nonTravellerCount}</strong> (Selected: <strong>${validation.selected.total}</strong>)</div>
-          <div>Expected O/M/D: <strong>${exp.arbitraryO ? '?' : (exp.minO === exp.maxO ? exp.minO : `${exp.minO}-${exp.maxO}`)} / ${exp.minM === exp.maxM ? exp.minM : `${exp.minM}-${exp.maxM}`} / ${exp.minD === exp.maxD ? exp.minD : `${exp.minD}-${exp.maxD}`}</strong></div>
+          <div>Expected Bag O/M/D: <strong>${exp.arbitraryO ? '?' : (exp.minO === exp.maxO ? exp.minO : `${exp.minO}-${exp.maxO}`)} / ${exp.minM === exp.maxM ? exp.minM : `${exp.minM}-${exp.maxM}`} / ${exp.minD === exp.maxD ? exp.minD : `${exp.minD}-${exp.maxD}`}</strong></div>
+          ${exp.inPlayMinions !== exp.maxM ? `<div class="muted">In-Play Minions N1: <strong>${exp.inPlayMinions}</strong></div>` : ''}
         </div>
 
         ${(!dismissBanner && validation.warnings.length > 0) ? `
@@ -115,22 +113,23 @@ function renderBagBuilder(root) {
       </aside>
     `;
 
-    // Populate character cards with icons + pin + +/- controls
     for (const team of teams) {
       const grid = layout.querySelector(`[data-team-grid="${team}"]`);
       const chars = state.script.charIds.map((id) => getCharDef(state.script, id)).filter((c) => c?.team === team);
       for (const c of chars) {
+        const isLM = c.id === 'lilmonsta';
         const qty = counts[c.id] || 0;
+        const isSelected = isLM ? lilMonstaOn : qty > 0;
         const isPinned = pinned.has(c.id);
         const card = document.createElement('div');
-        card.className = `bag-char-card ${qty > 0 ? 'selected' : ''}`;
+        card.className = `bag-char-card ${isSelected ? 'selected' : ''}`;
         const img = document.createElement('img');
         bindIconImg(img, c, null);
         card.appendChild(img);
 
         const info = document.createElement('div');
         info.className = 'bag-char-info';
-        info.innerHTML = `<div class="bag-char-name">${escapeHtml(c.name)}</div><div class="bag-char-count">${qty > 0 ? `×${qty}` : 'Tap to add'}</div>`;
+        info.innerHTML = `<div class="bag-char-name">${escapeHtml(c.name)}</div><div class="bag-char-count">${isLM ? (lilMonstaOn ? 'Active (0 in bag, +1M)' : 'Tap to activate') : (qty > 0 ? `×${qty}` : 'Tap to add')}</div>`;
         card.appendChild(info);
 
         const pinBtn = document.createElement('button');
@@ -140,6 +139,10 @@ function renderBagBuilder(root) {
         pinBtn.onclick = (e) => {
           e.stopPropagation();
           store.commit((d) => {
+            if (isLM) {
+              d.bagConfig.lilMonstaActive = !d.bagConfig.lilMonstaActive;
+              return;
+            }
             const pArr = d.bagConfig.pinnedIds;
             if (pArr.includes(c.id)) d.bagConfig.pinnedIds = pArr.filter((x) => x !== c.id);
             else {
@@ -153,8 +156,12 @@ function renderBagBuilder(root) {
 
         card.onclick = () => {
           store.commit((d) => {
+            if (isLM) {
+              d.bagConfig.lilMonstaActive = !d.bagConfig.lilMonstaActive;
+              delete d.bagConfig.counts.lilmonsta;
+              return;
+            }
             const cur = d.bagConfig.counts[c.id] || 0;
-            // Allow multi-add for Village Idiot / Legion / Riot / Pope / Atheist or tap-toggle
             if (cur === 0) d.bagConfig.counts[c.id] = 1;
             else if (['villageidiot', 'legion', 'riot', 'actor'].includes(c.id) || isLoricActive(d, 'pope') || (d.bagConfig.counts.atheist > 0)) {
               d.bagConfig.counts[c.id] = cur >= 3 && c.id === 'villageidiot' ? 0 : cur + 1;
@@ -191,7 +198,7 @@ function renderBagBuilder(root) {
       draw();
     };
     layout.querySelector('#bag-clear').onclick = () => {
-      store.commit((d) => { d.bagConfig.counts = {}; d.bagConfig.pinnedIds = []; });
+      store.commit((d) => { d.bagConfig.counts = {}; d.bagConfig.pinnedIds = []; d.bagConfig.lilMonstaActive = false; });
       draw();
     };
     layout.querySelector('#bag-virtual').onclick = () => {
@@ -208,17 +215,16 @@ function renderBagBuilder(root) {
   root.appendChild(layout);
 }
 
-// ---------- 2. Virtual Bag Pass-Around ----------
 function renderVirtualBag(root) {
   const s = store.state;
-  const { nonTravSeats, seatAssignments } = buildVirtualBagTokens(s);
+  const { nonTravSeats, seatAssignments, needsMinionSwapFallback } = buildVirtualBagTokens(s);
   if (nonTravSeats.length === 0) {
     showToast('No non-Traveller players seated!');
     return navigate('bag');
   }
 
   let cursor = 0;
-  let stepStage = 'pass'; // 'pass' | 'pick' | 'reveal' | 'done_st'
+  let stepStage = 'pass';
   let remainingDots = nonTravSeats.map((_, i) => i);
 
   const screen = document.createElement('div');
@@ -258,13 +264,15 @@ function renderVirtualBag(root) {
               target.reminders.push({ uid: `lun_${seat.seatIndex}`, text: 'Is The Lunatic', sourceChar: 'lunatic', expires: 'permanent', color: '#eab308' });
             }
           }
-          // Lock Xaan Night X at setup
           const xaanSeat = d.seats.find((x) => x.trueCharacterId === 'xaan');
           if (xaanSeat) {
             d.specialState.xaanNight = d.seats.filter((x) => getCharDef(d.script, x.trueCharacterId)?.team === 'outsider').length;
           }
           recomputeAuras(d);
         });
+        if (needsMinionSwapFallback) {
+          showToast('Demon had no Good neighbors for Marionette — swap a Minion to Marionette on Grim & add their old role to bluffs!', 5000);
+        }
         navigate('grim');
         openBluffsPromptModal();
       });
@@ -336,18 +344,17 @@ function renderVirtualBag(root) {
   root.appendChild(screen);
 }
 
-// ---------- 3. Real Bag Workflow ----------
 function renderRealBag(root) {
   const s = store.state;
   const counts = s.bagConfig.counts || {};
   const nonTravSeats = s.seats.filter((x) => !x.isTraveller);
-  let stage = 'tokens_list'; // 'tokens_list' | 'assign_seats'
+  let stage = 'tokens_list';
   let activeSeatIdx = nonTravSeats[0]?.seatIndex ?? 0;
 
-  // Build list of tokens to put in real bag
   const physicalTokens = [];
   let drunkQueue = [...(s.bagConfig.drunkPerceivedIds || [])];
   for (const [id, qty] of Object.entries(counts)) {
+    if (id === 'lilmonsta') continue;
     for (let i = 0; i < qty; i++) {
       if (id === 'drunk') {
         const fakeId = drunkQueue.shift() || s.script.charIds.find((c) => getCharDef(s.script, c)?.team === 'townsfolk');
@@ -447,7 +454,6 @@ function runPostRealBagPrompts() {
   const s = store.state;
   const counts = s.bagConfig.counts || {};
 
-  // Step 1: Pick Drunk if in counts
   const drunkCount = counts.drunk || 0;
   const currentDrunks = s.seats.filter((x) => x.trueCharacterId === 'drunk').length;
   if (drunkCount > currentDrunks) {
@@ -472,7 +478,6 @@ function runPostRealBagPrompts() {
     });
   }
 
-  // Step 2: Pick Marionette if in counts
   if ((counts.marionette || 0) > 0 && !s.seats.some((x) => x.trueCharacterId === 'marionette')) {
     const demonSeats = s.seats.filter((x) => getCharDef(s.script, x.trueCharacterId)?.team === 'demon');
     const n = s.seats.length;
@@ -505,7 +510,6 @@ function runPostRealBagPrompts() {
     });
   }
 
-  // Step 3: Village Idiot drunk marker if >1 VI
   const viSeats = s.seats.filter((x) => x.trueCharacterId === 'villageidiot');
   if (viSeats.length > 1 && !viSeats.some((x) => x.reminders.some((r) => r.text === 'Drunk'))) {
     return openModal({
