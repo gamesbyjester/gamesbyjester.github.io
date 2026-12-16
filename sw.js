@@ -1,4 +1,4 @@
-const CACHE_NAME = 'botc-grim-v1';
+const CACHE_NAME = 'botc-grim-v2';
 const ICON_CACHE = 'botc-icons-v1';
 
 const APP_SHELL = [
@@ -60,7 +60,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Stale-while-revalidate for character PNG icons
   if (url.pathname.includes('/assets/icons/')) {
     event.respondWith(
       caches.open(ICON_CACHE).then(async (cache) => {
@@ -77,7 +76,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with cache fallback for app shell modules
   event.respondWith(
     fetch(request)
       .then((res) => {
