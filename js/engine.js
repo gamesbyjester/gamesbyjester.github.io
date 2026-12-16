@@ -1,5 +1,5 @@
 import { getCharDef } from './scriptLoader.js';
-import { getActiveScriptJinxes, jinxPairKey } from './data/jinxes.js';
+import { jinxPairKey } from './data/jinxes.js';
 
 // ---------- Life & Registration Checks (Zombuul Dual Flags) ----------
 export function isActuallyAlive(seat) {
@@ -69,7 +69,11 @@ export function seatHasCharacterOrAbility(state, seat, abilityId) {
 }
 
 // ---------- Droisoning Stack & Boffin Self-Droison Isolation ----------
-const DEAD_ABILITY_CHARS = new Set(['recluse', 'spy', 'heretic', 'zombuul', 'sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild', 'ravenkeeper', 'sage', 'farmer', 'banshee', 'puzzlemaster', 'politician']);
+const DEAD_ABILITY_CHARS = new Set([
+  'recluse', 'spy', 'heretic', 'zombuul', 'sweetheart', 'barber', 'hatter',
+  'plaguedoctor', 'moonchild', 'ravenkeeper', 'sage', 'farmer', 'banshee',
+  'puzzlemaster', 'politician'
+]);
 
 export function isBaristaSober(seat) {
   return (seat.reminders || []).some((r) => r.text === 'Sober & Healthy');
@@ -78,17 +82,13 @@ export function isBaristaSober(seat) {
 export function isDroisoned(state, seat, { checkingBoffinBonus = false } = {}) {
   if (!seat) return false;
   if (isBaristaSober(seat)) return false;
-  if (seat.trueCharacterId === 'beggar') return false; // Beggar is always sober & healthy
-  if (seat.trueCharacterId === 'ogre' && !checkingBoffinBonus) {
-    // Ogre alignment choice works even if droisoned
-  }
+  if (seat.trueCharacterId === 'beggar') return false;
 
   for (const src of seat.droisonSources || []) {
     if (src.boffinBonusOnly && !checkingBoffinBonus) continue;
     if (src.sourceSeatIndex != null && src.endsOnSourceLoss) {
       const owner = state.seats[src.sourceSeatIndex];
       if (!owner || owner.isDead) continue;
-      // Avoid infinite recursion: check owner's raw droison excluding self-cycle
       if ((owner.droisonSources || []).some((s) => !s.boffinBonusOnly && s.sourceSeatIndex !== seat.seatIndex)) {
         continue;
       }
@@ -96,8 +96,6 @@ export function isDroisoned(state, seat, { checkingBoffinBonus = false } = {}) {
     return true;
   }
 
-  // Boffin granted ability is disabled if Boffin itself is dead/droisoned,
-  // whereas Demon's own droison does NOT disable Boffin-granted ability!
   if (checkingBoffinBonus) {
     const boffinSeat = state.seats.find((s) => s.trueCharacterId === 'boffin');
     if (!boffinSeat || boffinSeat.isDead || isDroisoned(state, boffinSeat)) {
@@ -112,8 +110,10 @@ export function isDroisoned(state, seat, { checkingBoffinBonus = false } = {}) {
 export function hasAbility(state, seat, abilityId = null) {
   if (!seat) return false;
   if (seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette' || seat.trueCharacterId === 'lunatic') {
-    // Hermit with Drunk keeps OTHER Outsider abilities!
-    if (seat.trueCharacterId !== 'hermit') return false;
+    return false;
+  }
+  if (seat.trueCharacterId === 'hermit' && abilityId === 'drunk') {
+    return false;
   }
   const hasVigormortisKeep = (seat.reminders || []).some((r) => r.text === 'Has Ability');
   const allowsDead =
@@ -122,15 +122,12 @@ export function hasAbility(state, seat, abilityId = null) {
     (!abilityId && DEAD_ABILITY_CHARS.has(seat.trueCharacterId));
 
   if (seat.isDead && !allowsDead) return false;
-
-  // Check if Preacher silenced Minion
   if ((seat.reminders || []).some((r) => r.text === 'At A Sermon')) return false;
 
   const isBoffinBonus = Boolean(abilityId && seat.boffinGrantedAbilityId === abilityId && seat.trueCharacterId !== abilityId);
   if (isBoffinBonus) {
     return !isDroisoned(state, seat, { checkingBoffinBonus: true });
   }
-  // If Demon is droisoned, Demon loses main Demon ability, while Boffin bonus stays active!
   return !isDroisoned(state, seat, { checkingBoffinBonus: false });
 }
 
@@ -235,7 +232,6 @@ export function getPossibleRegistrations(state, seat, context = 'general') {
 
   const activeAbilities = getSeatAbilities(state, seat);
 
-  // Recluse (even if dead)
   if (activeAbilities.includes('recluse') && hasAbility(state, seat, 'recluse')) {
     alignments.add('evil');
     teams.add('minion');
@@ -243,7 +239,6 @@ export function getPossibleRegistrations(state, seat, context = 'general') {
     if (context === 'ogre' && hasJinx(state, 'recluse', 'ogre')) alignments.add('evil');
   }
 
-  // Spy (even if dead)
   if (activeAbilities.includes('spy') && hasAbility(state, seat, 'spy')) {
     alignments.add('good');
     teams.add('townsfolk');
@@ -254,28 +249,23 @@ export function getPossibleRegistrations(state, seat, context = 'general') {
     }
   }
 
-  // Faux Paw (Lycanthrope alive & has ability)
   const lycan = state.seats.find((s) => s.trueCharacterId === 'lycanthrope' && isActuallyAlive(s) && hasAbility(state, s));
   if (lycan && (seat.reminders || []).some((r) => r.text === 'Faux Paw')) {
     alignments.add('evil');
   }
 
-  // Legion counts as Minion too
   if (seat.trueCharacterId === 'legion') {
     teams.add('minion');
   }
 
-  // Summoner / Clockmaker jinx
   if (context === 'clockmaker' && seat.trueCharacterId === 'summoner' && hasJinx(state, 'summoner', 'clockmaker')) {
     teams.add('demon');
   }
 
-  // Politician / Zealot with Vizier or Legion
   if ((context === 'vizier' || context === 'legion') && (seat.trueCharacterId === 'politician' || seat.trueCharacterId === 'zealot')) {
     alignments.add('evil');
   }
 
-  // Zombuul registers as dead, not alignment-flipped
   return { alignments, teams, charIds, baseAlignment: align, baseTeam };
 }
 
@@ -291,9 +281,7 @@ export function countExtraEvil(state) {
 export function applyAlignmentChange(state, seat, newAlign, { sourceChar = null, overrideSpiritOfIvory = false } = {}) {
   if (seat.alignment === newAlign) return { changed: false };
 
-  // Pit-Hag / Boffin jinx: cannot turn good via Cult Leader / Goon / Ogre / Politician
   if (newAlign === 'good' && sourceChar && ['cultleader', 'goon', 'ogre', 'politician'].includes(sourceChar)) {
-    // Allow check if evil-turned character gained it from Pit-Hag/Boffin
     if (seat.boffinGrantedAbilityId === sourceChar || (seat.characterHistory || []).some((h) => h.includes('Pit-Hag'))) {
       return { changed: false, blockedBy: 'Jinx: Cannot turn good via this ability.' };
     }
@@ -328,7 +316,6 @@ export function applyCharacterChange(state, seat, newCharId, { sourceChar = 'ST'
   if (!newIsSilent) {
     seat.perceivedCharacterId = newCharId;
   } else if (!seat.perceivedCharacterId || seat.perceivedCharacterId === 'drunk' || seat.perceivedCharacterId === 'marionette') {
-    // Keep their prior perceived character!
     seat.perceivedCharacterId = oldId || 'washerwoman';
   }
 
@@ -347,14 +334,12 @@ export function onPlayerTargeted(state, chooserSeat, targetSeat, { isPlayerChoic
   const alerts = [];
   if (!chooserSeat || !targetSeat) return alerts;
 
-  // Track Acrobat watches
   for (const w of state.nightState.acrobatWatches || []) {
     if (w.targetSeatIndex === targetSeat.seatIndex && isDroisoned(state, targetSeat)) {
       w.triggered = true;
     }
   }
 
-  // Goon: 1st player-chosen ability targeting Goon drunks chooser until dusk & flips Goon
   if (
     isPlayerChoice &&
     !state.nightState.goonTriggeredTonight &&
@@ -380,11 +365,14 @@ export function onPlayerTargeted(state, chooserSeat, targetSeat, { isPlayerChoic
   return alerts;
 }
 
-// ---------- Kill Attempt Pipeline (Hindu -> Storm Catcher -> Protection -> Lleech -> Fool -> Zombuul -> Grandmother) ----------
+// ---------- Kill Attempt Pipeline ----------
 export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = null, piercesProtection = false, skipHindu = false } = {}) {
   const events = [];
-  if (!victimSeat) return { died: false, events };
-  if (victimSeat.isDead) return { died: false, events: [`${victimSeat.name} is already dead.`] };
+  if (!victimSeat) return { died: false, events, victimAbilitiesBeforeDeath: [] };
+  if (victimSeat.isDead) return { died: false, events: [`${victimSeat.name} is already dead.`], victimAbilitiesBeforeDeath: [] };
+
+  // Capture ALL active abilities on victim BEFORE death occurs (crucial for Saint, Hermit, Ravenkeeper, etc.!)
+  const victimAbilitiesBeforeDeath = getSeatAbilities(state, victimSeat).filter((aid) => hasAbility(state, victimSeat, aid));
 
   // 1. Hindu Loric (first 4 deaths reincarnate sequentially & suppress death-triggered abilities!)
   if (!skipHindu && isLoricActive(state, 'hindu') && (state.specialState.hinduReincarnationsUsed || 0) < 4) {
@@ -397,7 +385,7 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
       isDemonVictim,
       message: `Hindu (#${state.specialState.hinduReincarnationsUsed}/4): ${victimSeat.name} reincarnates as a ${victimSeat.alignment} Traveller instead of dying (on-death abilities suppressed)!`
     });
-    return { died: false, reincarnated: true, events };
+    return { died: false, reincarnated: true, events, victimAbilitiesBeforeDeath };
   }
 
   // 2. Storm Catcher (Stormcaught can ONLY die by execution)
@@ -408,42 +396,42 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
     victimSeat.trueCharacterId === state.specialState.stormcaughtCharId
   ) {
     events.push({ type: 'PROTECTED', message: `Storm Catcher protects ${victimSeat.name} from non-execution death.` });
-    return { died: false, events };
+    return { died: false, events, victimAbilitiesBeforeDeath };
   }
 
   // 3. Protection checks (unless Assassin pierces)
   if (!piercesProtection) {
     const protectedFromDemon = cause === 'demon' && (
-      seatHasCharacterOrAbility(state, victimSeat, 'soldier') && hasAbility(state, victimSeat, 'soldier') ||
+      (victimAbilitiesBeforeDeath.includes('soldier')) ||
       (victimSeat.reminders || []).some((r) => r.text === 'Safe')
     );
     const protectedInnkeeper = (victimSeat.reminders || []).some((r) => r.text === 'Protected');
-    const sailorSafe = seatHasCharacterOrAbility(state, victimSeat, 'sailor') && hasAbility(state, victimSeat, 'sailor');
+    const sailorSafe = victimAbilitiesBeforeDeath.includes('sailor');
     const teaLadySafe = isTeaLadyProtected(state, victimSeat);
     const actorSafe = (victimSeat.reminders || []).some((r) => r.text === "Can't Die");
 
     if (protectedFromDemon || protectedInnkeeper || sailorSafe || teaLadySafe || actorSafe) {
       events.push({ type: 'PROTECTED', message: `${victimSeat.name} is protected from dying!` });
-      return { died: false, events };
+      return { died: false, events, victimAbilitiesBeforeDeath };
     }
   }
 
-  // 4. Lleech Host Check (Lleech cannot die while Host lives!)
-  if (victimSeat.trueCharacterId === 'lleech' && hasAbility(state, victimSeat)) {
+  // 4. Lleech Host Check
+  if (victimSeat.trueCharacterId === 'lleech' && victimAbilitiesBeforeDeath.includes('lleech')) {
     const host = state.seats.find((s) => (s.reminders || []).some((r) => r.text === 'Poisoned' && r.sourceChar === 'lleech'));
     if (host && isActuallyAlive(host)) {
       events.push({ type: 'PROTECTED', message: `Lleech (${victimSeat.name}) cannot die while Host (${host.name}) lives!` });
-      return { died: false, events };
+      return { died: false, events, victimAbilitiesBeforeDeath };
     }
   }
 
-  // 5. Fool 1st death survival (unless Assassin pierces)
-  if (!piercesProtection && seatHasCharacterOrAbility(state, victimSeat, 'fool') && hasAbility(state, victimSeat, 'fool')) {
+  // 5. Fool 1st death survival
+  if (!piercesProtection && victimAbilitiesBeforeDeath.includes('fool')) {
     const used = (victimSeat.reminders || []).some((r) => r.text === 'No Ability' && r.sourceChar === 'fool');
     if (!used) {
       victimSeat.reminders.push({ uid: `fool_${Date.now()}`, text: 'No Ability', sourceChar: 'fool', expires: 'permanent', color: '#3b82f6' });
       events.push({ type: 'FOOL_SURVIVED', message: `${victimSeat.name} (Fool) survives their 1st death!` });
-      return { died: false, events };
+      return { died: false, events, victimAbilitiesBeforeDeath };
     }
   }
 
@@ -454,7 +442,7 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
     victimSeat.deathHistory.push(`Fake-died (${cause}) Day ${state.dayNumber}/Night ${state.nightNumber}`);
     state.nightState.diedToday = true;
     events.push({ type: 'ZOMBUUL_FAKE_DEATH', message: `Zombuul (${victimSeat.name}) died once: now registers as dead!` });
-    return { died: true, registeredDead: true, fakeDeath: true, events };
+    return { died: true, registeredDead: true, fakeDeath: true, events, victimAbilitiesBeforeDeath };
   }
 
   // 7. Apply real death
@@ -469,19 +457,38 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
     if (vDef?.team === 'outsider') state.nightState.outsiderDiedToday = true;
   }
 
-  // One-shot night death triggers
-  const triggerRoles = ['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild'];
-  if (triggerRoles.includes(victimSeat.trueCharacterId) && hasAbility(state, victimSeat, victimSeat.trueCharacterId)) {
-    victimSeat.pendingNightDeathTrigger = true;
+  // Track exact one-shot night triggers (supports Hermit composite abilities!)
+  victimSeat.pendingTriggerAbilities = victimSeat.pendingTriggerAbilities || [];
+  for (const rId of ['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild']) {
+    if (victimAbilitiesBeforeDeath.includes(rId)) {
+      victimSeat.pendingNightDeathTrigger = true;
+      if (!victimSeat.pendingTriggerAbilities.includes(rId)) victimSeat.pendingTriggerAbilities.push(rId);
+    }
   }
 
-  // Poppy Grower death -> schedule Evil Info tonight!
-  if (victimSeat.trueCharacterId === 'poppygrower' && !isDroisoned(state, victimSeat)) {
+  if (state.phase === 'night') {
+    if (victimAbilitiesBeforeDeath.includes('farmer')) {
+      victimSeat.pendingNightDeathTrigger = true;
+      if (!victimSeat.pendingTriggerAbilities.includes('farmer')) victimSeat.pendingTriggerAbilities.push('farmer');
+    }
+    if (cause === 'demon') {
+      for (const rId of ['ravenkeeper', 'sage', 'banshee']) {
+        if (victimAbilitiesBeforeDeath.includes(rId)) {
+          victimSeat.pendingNightDeathTrigger = true;
+          if (!victimSeat.pendingTriggerAbilities.includes(rId)) victimSeat.pendingTriggerAbilities.push(rId);
+        }
+      }
+      if (victimSeat.trueCharacterId === 'king') {
+        state.nightState.kingKilledByDemonTonight = true;
+      }
+    }
+  }
+
+  if (victimAbilitiesBeforeDeath.includes('poppygrower')) {
     state.nightState.poppyGrowerDiedPendingEvilInfo = true;
     events.push({ type: 'POPPY_GROWER_DIED', message: `Poppy Grower (${victimSeat.name}) died! Evil will learn each other tonight.` });
   }
 
-  // Lleech Host death -> Lleech dies immediately too!
   if ((victimSeat.reminders || []).some((r) => r.text === 'Poisoned' && r.sourceChar === 'lleech')) {
     const lleech = state.seats.find((s) => s.trueCharacterId === 'lleech' && isActuallyAlive(s));
     if (lleech) {
@@ -491,7 +498,6 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
     }
   }
 
-  // Grandmother Grandchild killed by Demon
   if (cause === 'demon') {
     const gm = state.seats.find((s) =>
       seatHasCharacterOrAbility(state, s, 'grandmother') &&
@@ -504,22 +510,19 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
     }
   }
 
-  // Tor immediate reveal on Day death
   if (isLoricActive(state, 'tor') && state.phase !== 'night') {
     events.push({ type: 'TOR_DAY_REVEAL', message: `Tor Reveal: Tell ${victimSeat.name} they are ${victimSeat.alignment.toUpperCase()} ${getCharDef(state.script, victimSeat.trueCharacterId)?.name}!` });
   }
 
-  // Klutz / Moonchild daytime triggers
-  if (victimSeat.trueCharacterId === 'klutz' && !isDroisoned(state, victimSeat)) {
+  if (victimAbilitiesBeforeDeath.includes('klutz')) {
     events.push({ type: 'KLUTZ_PICK', seatIndex: victimSeat.seatIndex, message: `Klutz (${victimSeat.name}) died — must publicly pick 1 alive player!` });
   }
-  if (victimSeat.trueCharacterId === 'moonchild' && !isDroisoned(state, victimSeat)) {
+  if (victimAbilitiesBeforeDeath.includes('moonchild')) {
     events.push({ type: 'MOONCHILD_PICK', seatIndex: victimSeat.seatIndex, message: `Moonchild (${victimSeat.name}) died — must publicly pick 1 alive player!` });
   }
 
-  // Scarlet Woman check when Demon dies (if >=5 alive non-Travellers BEFORE death)
   if (isDemonSeat(state, victimSeat)) {
-    const aliveNonTravBefore = getAliveNonTravellers(state).length + 1; // +1 since victim just marked dead
+    const aliveNonTravBefore = getAliveNonTravellers(state).length + (victimSeat.isTraveller ? 0 : 1);
     const sw = state.seats.find((s) =>
       s.seatIndex !== victimSeat.seatIndex &&
       s.trueCharacterId === 'scarletwoman' &&
@@ -536,7 +539,7 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
   }
 
   recomputeAuras(state);
-  return { died: true, registeredDead: true, events };
+  return { died: true, registeredDead: true, events, victimAbilitiesBeforeDeath };
 }
 
 function isTeaLadyProtected(state, targetSeat) {
@@ -556,7 +559,6 @@ function isTeaLadyProtected(state, targetSeat) {
 export function checkNominationHooks(state, nominatorSeat, nomineeSeat) {
   const triggers = [];
 
-  // Witch Curse (>3 registering alive)
   if ((nominatorSeat.reminders || []).some((r) => r.text === 'Cursed')) {
     const witch = state.seats.find((s) => seatHasCharacterOrAbility(state, s, 'witch') && isActuallyAlive(s) && hasAbility(state, s, 'witch'));
     if (witch && getRegistersAliveTotal(state).length > 3) {
@@ -564,7 +566,6 @@ export function checkNominationHooks(state, nominatorSeat, nomineeSeat) {
     }
   }
 
-  // Golem
   if (seatHasCharacterOrAbility(state, nominatorSeat, 'golem') && hasAbility(state, nominatorSeat, 'golem')) {
     const used = (nominatorSeat.reminders || []).some((r) => r.text === "Can't Nominate");
     if (!used) {
@@ -576,7 +577,6 @@ export function checkNominationHooks(state, nominatorSeat, nomineeSeat) {
     }
   }
 
-  // Virgin
   if (seatHasCharacterOrAbility(state, nomineeSeat, 'virgin')) {
     const used = (nomineeSeat.reminders || []).some((r) => r.text === 'No Ability' && r.sourceChar === 'virgin');
     if (!used) {
@@ -590,13 +590,11 @@ export function checkNominationHooks(state, nominatorSeat, nomineeSeat) {
     }
   }
 
-  // Gnome Amigo
   const gnome = state.seats.find((s) => s.trueCharacterId === 'gnome' && isActuallyAlive(s) && hasAbility(state, s));
   if (gnome && (nomineeSeat.reminders || []).some((r) => r.text === 'Amigo')) {
     triggers.push({ type: 'GNOME_KILL', targetSeatIndex: nominatorSeat.seatIndex, message: `Gnome may kill nominator ${nominatorSeat.name} for nominating Amigo ${nomineeSeat.name}!` });
   }
 
-  // Riot Day 3 instant death
   if (state.dayNumber >= 3 && state.seats.some((s) => s.trueCharacterId === 'riot' && isActuallyAlive(s))) {
     triggers.push({ type: 'RIOT_INSTANT_EXEC', targetSeatIndex: nomineeSeat.seatIndex, message: `Riot Day 3: ${nomineeSeat.name} dies immediately and must nominate an alive player!` });
   }
@@ -635,13 +633,11 @@ export function resolveVoteTally(state, nomineeSeat, votesBySeatIndex, isExile =
   const aliveTotal = getRegistersAliveTotal(state).length;
   const ogClosed = !isExile && isClosedEyesVotingActive(state);
 
-  // Determine Butler Master vote state first
   for (const entry of votesBySeatIndex) {
     const seat = state.seats[entry.seatIndex];
-    const count = entry.votes; // 0, 1, or 2 (Banshee)
+    const count = entry.votes;
 
     if (count > 0) {
-      // Ghost vote & Voudon checks
       if (!isExile) {
         if (voudonOn) {
           if (registersAsAlive(seat) && seat.trueCharacterId !== 'voudon') {
@@ -660,7 +656,6 @@ export function resolveVoteTally(state, nomineeSeat, votesBySeatIndex, isExile =
         }
       }
 
-      // Butler check (does NOT block vote, warns ST!)
       if (!isExile && seatHasCharacterOrAbility(state, seat, 'butler') && hasAbility(state, seat, 'butler')) {
         const master = state.seats.find((m) => (m.reminders || []).some((r) => r.text === 'Master'));
         const masterEntry = master ? votesBySeatIndex.find((v) => v.seatIndex === master.seatIndex) : null;
@@ -689,7 +684,6 @@ export function resolveVoteTally(state, nomineeSeat, votesBySeatIndex, isExile =
     }
   }
 
-  // Legion check
   if (!isExile && totalVotes > 0 && onlyEvilVoted && state.seats.some((s) => s.trueCharacterId === 'legion' && isActuallyAlive(s))) {
     warnings.push('Legion Rule: Only evil players voted — this execution will FAIL!');
   }
@@ -702,7 +696,6 @@ export function resolveVoteTally(state, nomineeSeat, votesBySeatIndex, isExile =
 export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
   const outcomes = [];
   if (!nomineeSeat) {
-    // No execution today
     if (state.specialState.mastermindExtraDayActive) {
       return { executed: false, died: false, outcomes, mastermindWinner: 'good' };
     }
@@ -738,14 +731,12 @@ export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
     outcomes.push({ type: 'WIN_TRIGGER', team: 'evil', reason: `Good Twin (${nomineeSeat.name}) was executed!` });
   }
 
-  // Princess (only if Princess nominated nominee, NOT self-nomination!)
   if (nominatorSeat && nominatorSeat.seatIndex !== nomineeSeat.seatIndex &&
       seatHasCharacterOrAbility(state, nominatorSeat, 'princess') && !nominatorSeat.hadFirstDay && hasAbility(state, nominatorSeat, 'princess')) {
     state.nightState.demonNoKillTonight = true;
     outcomes.push({ type: 'PRINCESS_NO_KILL', message: `Princess (${nominatorSeat.name}) executed ${nomineeSeat.name}: Demon will not kill tonight!` });
   }
 
-  // Survival checks before death
   const daSaved = (nomineeSeat.reminders || []).some((r) => r.text === 'Survives Execution');
   const vizierProtected = nomineeSeat.trueCharacterId === 'vizier' && hasAbility(state, nomineeSeat) &&
     !(hasJinx(state, 'lilmonsta', 'vizier') && (nomineeSeat.reminders || []).some((r) => r.text === 'Is The Demon'));
@@ -770,8 +761,8 @@ export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
   if (killRes.died) {
     state.nightState.executedAndDiedToday.push(nomineeSeat.seatIndex);
 
-    // Saint
-    if (seatHasCharacterOrAbility(state, nomineeSeat, 'saint') && hasAbility(state, nomineeSeat, 'saint')) {
+    // Saint (check captured abilities before death!)
+    if (killRes.victimAbilitiesBeforeDeath.includes('saint')) {
       outcomes.push({ type: 'WIN_TRIGGER', team: 'evil', reason: `Saint (${nomineeSeat.name}) died by execution!` });
     }
 
@@ -813,17 +804,14 @@ export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
 
 // ---------- Win Conditions + Heretic Inversion ----------
 export function checkWinConditions(state, { endOfDay = false } = {}) {
-  // Atheist: no automatic evil win on 2 alive or no Demon
   const isAtheist = state.seats.some((s) => s.trueCharacterId === 'atheist' && hasAbility(state, s));
 
   let rawWinner = null;
 
-  // 1. Mastermind extra day suppresses standardDemonDead & <=2 alive!
   if (state.specialState.mastermindExtraDayActive) {
-    return null; // resolved explicitly at end of Mastermind day
+    return null;
   }
 
-  // 2. Check Demon existence
   const livingDemons = state.seats.filter((s) => isDemonSeat(state, s) && isActuallyAlive(s));
   const evilTwinBlocking = (() => {
     const et = state.seats.find((s) => s.trueCharacterId === 'eviltwin' && isActuallyAlive(s) && hasAbility(state, s));
@@ -835,7 +823,6 @@ export function checkWinConditions(state, { endOfDay = false } = {}) {
     rawWinner = { team: 'good', reason: 'All Demons are dead.' };
   }
 
-  // 3. Mayor victory (end of day, 3 TOTAL alive INCLUDING Travellers, 0 executions!)
   if (!rawWinner && endOfDay && state.dayState.executionsToday === 0) {
     const mayor = state.seats.find((s) => seatHasCharacterOrAbility(state, s, 'mayor') && registersAsAlive(s) && hasAbility(state, s));
     if (mayor && getRegistersAliveTotal(state).length === 3) {
@@ -843,7 +830,6 @@ export function checkWinConditions(state, { endOfDay = false } = {}) {
     }
   }
 
-  // 4. Vortox no-execution loss (end of day)
   if (!rawWinner && endOfDay && state.dayState.executionsToday === 0) {
     const vortox = livingDemons.find((d) => d.trueCharacterId === 'vortox' && hasAbility(state, d));
     if (vortox) {
@@ -851,7 +837,6 @@ export function checkWinConditions(state, { endOfDay = false } = {}) {
     }
   }
 
-  // 5. Leviathan checks
   if (!rawWinner && livingDemons.some((d) => d.trueCharacterId === 'leviathan')) {
     if (state.dayState.goodExecutedTotal > 1) {
       rawWinner = { team: 'evil', reason: 'Leviathan: More than 1 good player was executed.' };
@@ -860,7 +845,6 @@ export function checkWinConditions(state, { endOfDay = false } = {}) {
     }
   }
 
-  // 6. Evil <= 2 alive non-Travellers
   if (!rawWinner && !isAtheist && getAliveNonTravellers(state).length <= 2) {
     rawWinner = { team: 'evil', reason: 'Only 2 non-Traveller players remain alive.' };
   }
@@ -885,12 +869,12 @@ export function applyHereticInversion(state, winnerObj) {
 export function expireReminders(state, boundary /* 'dawn' | 'dusk' | 'next_night' | 'next_dusk' */) {
   for (const seat of state.seats) {
     seat.reminders = (seat.reminders || []).filter((r) => {
-      if (r.isCustom) return true; // Keep custom reminders until manually deleted
+      if (r.isCustom) return true;
       return r.expires !== boundary;
     });
     seat.droisonSources = (seat.droisonSources || []).filter((d) => {
       if (d.expires === 'next_dusk' && boundary === 'dusk') {
-        d.expires = 'dusk'; // Minstrel lasts until tomorrow's dusk
+        d.expires = 'dusk';
         return true;
       }
       return d.expires !== boundary;

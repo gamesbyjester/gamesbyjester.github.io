@@ -14,11 +14,9 @@ import {
   getAliveNeighbors
 } from './engine.js';
 
-// Returns ALL seats that hold or simulate slotId tonight (multi-holder safe!)
 export function getSlotHolders(state, slotId) {
   const holders = [];
   for (const seat of state.seats) {
-    // Drunk / Marionette / Lunatic wake at their PERCEIVED character slot!
     if (seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette' || seat.trueCharacterId === 'lunatic') {
       if (seat.perceivedCharacterId === slotId) {
         holders.push({ seat, isSimulated: true });
@@ -26,7 +24,6 @@ export function getSlotHolders(state, slotId) {
       continue;
     }
 
-    // Hermit with Drunk acts at perceived character AND still holds other Outsiders
     if (seat.trueCharacterId === 'hermit' && getSeatAbilities(state, seat).includes('drunk')) {
       if (seat.perceivedCharacterId === slotId) {
         holders.push({ seat, isSimulated: true });
@@ -51,18 +48,15 @@ export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
     if (slotId === 'poppygrower' && !ns.poppyGrowerDiedPendingEvilInfo) return true;
     if (slotId === 'scarletwoman' && state.seats.filter((s) => !s.isTraveller && isActuallyAlive(s)).length < 5) return true;
     if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild'].includes(slotId)) {
-      const pending = state.seats.some((s) => s.trueCharacterId === slotId && s.pendingNightDeathTrigger);
+      const pending = state.seats.some((s) => s.pendingNightDeathTrigger && (s.pendingTriggerAbilities || [s.trueCharacterId]).includes(slotId));
       if (!pending) return true;
     }
     if (['ravenkeeper', 'sage', 'farmer', 'banshee'].includes(slotId)) {
       const levOrRiot = state.seats.some((s) => (s.trueCharacterId === 'leviathan' || s.trueCharacterId === 'riot') && isActuallyAlive(s));
-      const diedTonight = state.seats.some((s) => s.trueCharacterId === slotId && s.pendingNightDeathTrigger);
+      const diedTonight = state.seats.some((s) => s.pendingNightDeathTrigger && (s.pendingTriggerAbilities || [s.trueCharacterId]).includes(slotId));
       if (!levOrRiot && !diedTonight) return true;
     }
-    if (slotId === 'choirboy') {
-      const kingDied = state.seats.some((s) => s.trueCharacterId === 'king' && s.pendingNightDeathTrigger);
-      if (!kingDied) return true;
-    }
+    if (slotId === 'choirboy' && !ns.kingKilledByDemonTonight) return true;
     if (slotId === 'bountyhunter') {
       const known = state.seats.find((s) => (s.reminders || []).some((r) => r.text === 'Known'));
       if (known && isActuallyAlive(known)) return true;
@@ -78,7 +72,6 @@ export function buildNightQueue(state) {
   const queue = [];
   const wraithActive = state.seats.some((s) => s.trueCharacterId === 'wraith' && isActuallyAlive(s) && hasAbility(state, s));
 
-  // Merge custom Night timing overrides (Amnesiac / Wizard / Homebrew)
   const customEntries = Object.entries(state.customNightConfig || {});
   for (const [cid, cfg] of customEntries) {
     if (cfg.wakeMode === 'never') {
@@ -127,7 +120,6 @@ export function buildNightQueue(state) {
     const def = getCharDef(state.script, slotId);
     if (!def) continue;
 
-    // Check Fabled/Loric activation
     if (def.team === 'fabled' && !isFabledActive(state, slotId)) continue;
     if (def.team === 'loric' && !isLoricActive(state, slotId)) continue;
     if (def.team === 'fabled' || def.team === 'loric') {
@@ -139,10 +131,13 @@ export function buildNightQueue(state) {
     const holders = getSlotHolders(state, slotId);
     const activeHolders = holders.filter(({ seat, isSimulated }) => {
       if (isSimulated) return isActuallyAlive(seat);
-      if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild', 'ravenkeeper', 'sage', 'farmer', 'banshee', 'choirboy'].includes(slotId)) {
-        return seat.pendingNightDeathTrigger || (slotId === 'banshee' && seat.pendingNightDeathTrigger);
+      if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild', 'ravenkeeper', 'sage', 'farmer', 'banshee'].includes(slotId)) {
+        return seat.pendingNightDeathTrigger && (seat.pendingTriggerAbilities || [seat.trueCharacterId]).includes(slotId);
       }
-      if (slotId === 'scarletwoman') return false; // triggers passively on Demon death
+      if (slotId === 'choirboy') {
+        return isActuallyAlive(seat) && Boolean(state.nightState.kingKilledByDemonTonight);
+      }
+      if (slotId === 'scarletwoman') return false;
       return isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability');
     });
 
@@ -185,20 +180,16 @@ export function buildNightQueue(state) {
   return queue;
 }
 
-// ---------- Automated Info Solver (Blue True / Green Recommended / Vortox Rule) ----------
 export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
-  const def = getCharDef(state.script, roleId);
   const trueDef = getCharDef(state.script, seat.trueCharacterId);
   const isTrueTownsfolk = trueDef?.team === 'townsfolk';
   const droisoned = isDroisoned(state, seat) || seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette';
   const vortoxActive = state.seats.some((s) => s.trueCharacterId === 'vortox' && isActuallyAlive(s) && hasAbility(state, s)) &&
-    !(seat.reminders || []).some((r) => r.text === 'Sober & Healthy'); // Barista Mode 1 overrides Vortox!
+    !(seat.reminders || []).some((r) => r.text === 'Sober & Healthy');
 
-  // Vortox forces ALL true Townsfolk (even poisoned/drunk Townsfolk!) to get false info; Drunk/Marionette are exempt!
   const vortoxMustBeFalse = vortoxActive && isTrueTownsfolk;
   const unrestricted = droisoned || vortoxMustBeFalse;
 
-  // Gather bluff & accusation recommendations
   const bluffReasonMap = new Map();
   const accusedReasonMap = new Map();
   for (const s of state.seats) {
@@ -210,7 +201,6 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     }
   }
 
-  // Compute exact numeric true sets for numeric roles
   const makeNumericResult = (trueVals, minV, maxV) => {
     const trueSet = new Set(trueVals);
     const options = [];
@@ -227,8 +217,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   };
 
   if (roleId === 'chef') {
-    const trueVals = computeChefPairs(state);
-    return makeNumericResult(trueVals, 0, Math.max(1, state.seats.length - 1));
+    return makeNumericResult(computeChefPairs(state), 0, Math.max(1, state.seats.length - 1));
   }
 
   if (roleId === 'empath') {
@@ -248,19 +237,16 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   }
 
   if (roleId === 'clockmaker') {
-    const vals = computeClockmakerDistances(state);
-    return makeNumericResult(vals, 1, Math.max(1, Math.floor(state.seats.length / 2)));
+    return makeNumericResult(computeClockmakerDistances(state), 1, Math.max(1, Math.floor(state.seats.length / 2)));
   }
 
   if (roleId === 'oracle') {
     const deadSeats = state.seats.filter((s) => !registersAsAlive(s));
-    const vals = computeSumOfAlignments(state, deadSeats, 'evil');
-    return makeNumericResult(vals, 0, Math.max(0, deadSeats.length));
+    return makeNumericResult(computeSumOfAlignments(state, deadSeats, 'evil'), 0, Math.max(0, deadSeats.length));
   }
 
   if (roleId === 'chambermaid') {
-    const vals = [pickedSeats.filter((p) => p.wokeDueToOwnAbility).length];
-    return makeNumericResult(vals, 0, 2);
+    return makeNumericResult([pickedSeats.filter((p) => p.wokeDueToOwnAbility).length], 0, 2);
   }
 
   if (roleId === 'mathematician') {
@@ -321,7 +307,6 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     };
   }
 
-  // Multi-dropdown Character/Player pairing helpers (Washerwoman, Librarian, Investigator, Dreamer, Undertaker, Ravenkeeper, etc.)
   const scriptRoleOptions = (state.script?.charIds || []).map((cid) => {
     const cdef = getCharDef(state.script, cid);
     const reason = bluffReasonMap.get(cid) || accusedReasonMap.get(cid) || null;
@@ -353,10 +338,9 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
 
 function computeChefPairs(state) {
   const n = state.seats.length;
-  let results = new Set([0]);
+  const results = new Set();
   const perSeatRegs = state.seats.map((s) => getPossibleRegistrations(state, s));
 
-  // Enumerate combinations if misregistration exists (typically 1-2 seats like Recluse/Spy)
   const combos = [];
   const buildCombos = (idx, curr) => {
     if (idx === n) {
@@ -369,7 +353,6 @@ function computeChefPairs(state) {
   };
   buildCombos(0, []);
 
-  results.clear();
   for (const arr of combos) {
     let pairs = 0;
     for (let i = 0; i < n; i++) {
@@ -402,9 +385,7 @@ function computeSumOfAlignments(state, seatList, targetAlign) {
     const next = new Set();
     for (const cur of set) {
       if (regs.alignments.has(targetAlign)) next.add(cur + 1);
-      if (regs.alignments.has(targetAlign === 'evil' ? 'good' : 'evil') || regs.alignments.size > 1) {
-        if (!regs.alignments.has(targetAlign) || regs.alignments.size > 1) next.add(cur);
-      }
+      if (!regs.alignments.has(targetAlign) || regs.alignments.size > 1) next.add(cur);
     }
     set = next;
   }
@@ -455,7 +436,6 @@ function computeShugenjaDirections(state, seat) {
   return out;
 }
 
-// ---------- Spy / Widow Grim Builder (with Magician & Poppy Grower Jinxes) ----------
 export function buildSpyGrimSnapshot(state, useFakeIfAvailable = false) {
   const pgActive = state.seats.some((s) => s.trueCharacterId === 'poppygrower' && isActuallyAlive(s) && hasAbility(state, s));
   if (pgActive) {

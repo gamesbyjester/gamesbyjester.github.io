@@ -56,12 +56,10 @@ export function runAllTests() {
     state.seats[2].perceivedCharacterId = 'empath';
     state.seats[3].trueCharacterId = 'vortox';
     state.seats[3].alignment = 'evil';
-    // Empath at seat 0 has neighbors seat 6 (good) and seat 1 (evil) -> true = 1
     const empathOpts = computeInfoOptions(state, state.seats[0], 'empath');
     const oneOpt = empathOpts.options.find((o) => o.value === '1');
     assert(oneOpt.forbidden === true, 'Poisoned Empath under Vortox must have 1 marked forbidden!');
 
-    // Drunk at seat 2 has neighbors seat 1 (evil) and seat 3 (evil) -> true = 2
     const drunkOpts = computeInfoOptions(state, state.seats[2], 'empath');
     const twoOpt = drunkOpts.options.find((o) => o.value === '2');
     assert(!twoOpt.forbidden, 'The Drunk (Outsider) under Vortox CAN receive true info!');
@@ -238,6 +236,43 @@ export function runAllTests() {
     };
     const v = validateBagSetup(state);
     assert(v.expected.minO === 3 && v.warnings.length > 0, '8p Baron expects 3 Outsiders and warns on 1');
+  });
+
+  // 16. Demon-killed Ravenkeeper triggers wake on Night 2
+  test('Demon-killed Ravenkeeper wakes in Night Queue', () => {
+    const tb = parseScriptJson(BUILTIN_SCRIPTS[0].raw);
+    const state = createNewGameState({ mode: 'st', script: tb, players: makePlayers(7) });
+    state.phase = 'night';
+    state.nightNumber = 2;
+    state.seats[0].trueCharacterId = 'ravenkeeper';
+    attemptKill(state, state.seats[0], { cause: 'demon' });
+    const q = buildNightQueue(state);
+    assert(q.some((s) => s.slotId === 'ravenkeeper' && s.type === 'wake'), 'Killed Ravenkeeper must wake!');
+  });
+
+  // 17. Hermit with Sweetheart triggers pendingNightDeathTrigger
+  test('Hermit with Sweetheart on script triggers death trigger', () => {
+    const script = parseScriptJson([...BUILTIN_SCRIPTS[2].raw, 'hermit']);
+    const state = createNewGameState({ mode: 'st', script, players: makePlayers(7) });
+    state.phase = 'night';
+    state.nightNumber = 2;
+    state.seats[0].trueCharacterId = 'hermit';
+    attemptKill(state, state.seats[0], { cause: 'demon' });
+    const q = buildNightQueue(state);
+    assert(q.some((s) => s.slotId === 'sweetheart' && s.type === 'wake'), 'Hermit must trigger Sweetheart wake!');
+  });
+
+  // 18. Choirboy wakes when Demon kills King
+  test('Demon killing King triggers Choirboy wake', () => {
+    const script = parseScriptJson([...BUILTIN_SCRIPTS[0].raw, 'king', 'choirboy']);
+    const state = createNewGameState({ mode: 'st', script, players: makePlayers(7) });
+    state.phase = 'night';
+    state.nightNumber = 2;
+    state.seats[0].trueCharacterId = 'king';
+    state.seats[1].trueCharacterId = 'choirboy';
+    attemptKill(state, state.seats[0], { cause: 'demon' });
+    const q = buildNightQueue(state);
+    assert(q.some((s) => s.slotId === 'choirboy' && s.type === 'wake'), 'Choirboy must wake when Demon kills King!');
   });
 
   return results;
