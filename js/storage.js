@@ -172,7 +172,6 @@ export async function listSaves() {
 
 export async function saveGameSlot(saveRecord) {
   await dbPut('saves', saveRecord);
-  // Keep at most 24 auto-saves so history stays tidy
   if (saveRecord.kind !== 'manual') {
     const all = await listSaves();
     const autos = all.filter((s) => s.kind !== 'manual');
@@ -187,7 +186,7 @@ export async function deleteSaveSlot(saveId) {
   return dbDelete('saves', saveId);
 }
 
-// ---------- Player Registry, Deduplication & Fuzzy Match ----------
+// ---------- Player Registry, Deduplication, Fuzzy Match & Deletion ----------
 function levenshtein(a, b) {
   const m = a.length;
   const n = b.length;
@@ -217,6 +216,25 @@ export async function ensurePlayer(rawName) {
   const created = { id: uid('plr'), name: clean, createdAt: Date.now(), updatedAt: Date.now() };
   await dbPut('players', created);
   return created;
+}
+
+export async function getPlayerUsageCount(playerId) {
+  const [games, templates] = await Promise.all([listGameHistory(), listTemplates()]);
+  const gameCount = games.filter((g) => (g.seats || []).some((s) => s.playerId === playerId)).length;
+  const templateCount = templates.filter((t) => (t.seats || []).some((s) => s.playerId === playerId)).length;
+  return { games: gameCount, templates: templateCount };
+}
+
+export async function deletePlayer(playerId) {
+  await dbDelete('players', playerId);
+  const templates = await listTemplates();
+  for (const t of templates) {
+    const filtered = (t.seats || []).filter((s) => s.playerId !== playerId);
+    if (filtered.length !== (t.seats || []).length) {
+      t.seats = filtered;
+      await dbPut('templates', t);
+    }
+  }
 }
 
 export async function suggestPlayers(query, excludeNames = []) {
@@ -260,7 +278,6 @@ export async function renamePlayer(playerId, newName) {
   target.updatedAt = Date.now();
   await dbPut('players', target);
 
-  // Propagate display name cleanly across templates and game history
   const templates = await listTemplates();
   for (const t of templates) {
     let changed = false;

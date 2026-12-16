@@ -50,6 +50,9 @@ function renderDayScreen(root) {
   if (!state) return navigate('menu');
   const isPlayerMode = state.mode === 'player';
 
+  let nomByIdx = null;
+  let nomTargetIdx = null;
+
   const layout = document.createElement('div');
   layout.className = 'day-layout';
 
@@ -60,6 +63,8 @@ function renderDayScreen(root) {
     const aliveList = s.seats.filter((x) => registersAsAlive(x));
     const majority = Math.ceil(aliveList.length / 2);
     const ogClosed = isClosedEyesVotingActive(s);
+    const selectedNominee = nomTargetIdx != null ? s.seats[nomTargetIdx] : null;
+    const isNomineeTraveller = Boolean(selectedNominee?.isTraveller);
 
     const neededText = onBlock
       ? (onBlock.tied ? `${onBlock.votes + 1} to put on block (currently tied at ${onBlock.votes})` : `${onBlock.votes} to tie, ${onBlock.votes + 1} to beat`)
@@ -87,7 +92,7 @@ function renderDayScreen(root) {
         </div>
 
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
             <div>
               <strong>${ogClosed ? '🤫 Secret Voting (Organ Grinder)' : (onBlock ? (onBlock.tied ? `⚖ Tied at ${onBlock.votes}` : `🪓 On The Block: ${escapeHtml(s.seats[onBlock.seatIndex]?.name)} (${onBlock.votes} votes)`) : 'No One On The Block')}</strong>
               <div class="muted" style="font-size:12px;">${ogClosed ? 'Vote tally hidden from players' : neededText}</div>
@@ -95,21 +100,32 @@ function renderDayScreen(root) {
             <button id="d-to-grim" class="btn btn-sm btn-ghost">← Grimoire</button>
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr auto auto;gap:6px;align-items:center;">
-            <select id="nom-by">
-              <option value="">Nominator...</option>
-              ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
-            </select>
-            <select id="nom-target">
-              <option value="">Nominee...</option>
-              ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}${x.isTraveller ? ' (T)' : ''}</option>`).join('')}
-            </select>
-            <button id="btn-start-nom" class="btn btn-primary">⚖ Nominate</button>
-            <button id="btn-start-exile" class="btn btn-warn">🚪 Exile</button>
+          <!-- Visual Mini-Grim Nomination Picker + Synced Dropdowns -->
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
+            <div>
+              <small class="muted">Tap circle: 1st = Nominator (Blue), 2nd = Nominee (Red)</small>
+              <div id="day-nom-grim" class="mini-grim-wrap" style="width:270px;height:185px;"></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <select id="nom-by">
+                <option value="">Nominator (Blue)...</option>
+                ${s.seats.map((x) => `<option value="${x.seatIndex}" ${nomByIdx === x.seatIndex ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('')}
+              </select>
+              <select id="nom-target">
+                <option value="">Nominee (Red)...</option>
+                ${s.seats.map((x) => `<option value="${x.seatIndex}" ${nomTargetIdx === x.seatIndex ? 'selected' : ''}>${escapeHtml(x.name)}${x.isTraveller ? ' (Traveller)' : ''}</option>`).join('')}
+              </select>
+              <div style="display:flex;gap:6px;">
+                ${isNomineeTraveller
+                  ? `<button id="btn-start-exile" class="btn btn-warn" style="flex:1;">🚪 Call for Exile</button>`
+                  : `<button id="btn-start-nom" class="btn btn-primary" style="flex:1;">⚖ Nominate</button>`}
+                <button id="btn-nom-clear" class="btn btn-sm btn-ghost">Clear</button>
+              </div>
+            </div>
           </div>
 
           ${s.dayState.nominationsToday.length > 0 ? `
-            <div style="margin-top:8px;max-height:110px;overflow-y:auto;">
+            <div style="margin-top:8px;max-height:95px;overflow-y:auto;">
               ${s.dayState.nominationsToday.map((n) => `
                 <div style="font-size:12px;padding:3px 0;border-bottom:1px solid var(--border);">
                   ${escapeHtml(s.seats[n.nominatorIdx]?.name)} → <strong>${escapeHtml(s.seats[n.nomineeIdx]?.name)}</strong>
@@ -156,6 +172,45 @@ function renderDayScreen(root) {
         `}
       </aside>
     `;
+
+    // Populate Mini-Grim Nomination Circle
+    const nomGrim = layout.querySelector('#day-nom-grim');
+    if (nomGrim) {
+      const n = s.seats.length;
+      s.seats.forEach((p, idx) => {
+        const angle = -Math.PI / 2 + (idx / Math.max(1, n)) * Math.PI * 2;
+        const btn = document.createElement('button');
+        const cls = p.seatIndex === nomByIdx ? 'selected-alt' : p.seatIndex === nomTargetIdx ? 'selected-wrong' : '';
+        btn.className = `mini-seat ${cls} ${!registersAsAlive(p) ? 'dead' : ''}`;
+        btn.style.left = `${50 + 41 * Math.cos(angle)}%`;
+        btn.style.top = `${50 + 39 * Math.sin(angle)}%`;
+        btn.textContent = p.name + (p.isTraveller ? ' (T)' : '');
+        btn.onclick = () => {
+          if (nomByIdx === null) nomByIdx = p.seatIndex;
+          else if (nomTargetIdx === null) nomTargetIdx = p.seatIndex;
+          else {
+            nomByIdx = p.seatIndex;
+            nomTargetIdx = null;
+          }
+          draw();
+        };
+        nomGrim.appendChild(btn);
+      });
+    }
+
+    layout.querySelector('#nom-by').onchange = (e) => {
+      nomByIdx = e.target.value === '' ? null : Number(e.target.value);
+      draw();
+    };
+    layout.querySelector('#nom-target').onchange = (e) => {
+      nomTargetIdx = e.target.value === '' ? null : Number(e.target.value);
+      draw();
+    };
+    layout.querySelector('#btn-nom-clear').onclick = () => {
+      nomByIdx = null;
+      nomTargetIdx = null;
+      draw();
+    };
 
     const syncDigits = () => {
       const el = layout.querySelector('#day-timer-digits');
@@ -233,17 +288,15 @@ function renderDayScreen(root) {
     });
 
     const launchVote = (isExile) => {
-      const nomBy = layout.querySelector('#nom-by').value;
-      const nomTarget = layout.querySelector('#nom-target').value;
-      if (nomBy === '' || nomTarget === '') return showToast('Select both Nominator and Nominee.');
-      const nominator = s.seats[Number(nomBy)];
-      const nominee = s.seats[Number(nomTarget)];
+      if (nomByIdx === null || nomTargetIdx === null) return showToast('Select both Nominator and Nominee.');
+      const nominator = s.seats[nomByIdx];
+      const nominee = s.seats[nomTargetIdx];
 
       if (isExile) {
         if (!nominee.isTraveller) return showToast('Only Travellers can be exiled.');
         if (nominee.exileCalledToday) return showToast(`${nominee.name} was already called for exile today!`);
       } else {
-        if (nominee.isTraveller) return showToast('Use Exile (not Execute) for Travellers!');
+        if (nominee.isTraveller) return showToast('Use Exile for Travellers!');
       }
 
       stopTimerInterval();
@@ -277,8 +330,8 @@ function renderDayScreen(root) {
       navigate('vote');
     };
 
-    layout.querySelector('#btn-start-nom').onclick = () => launchVote(false);
-    layout.querySelector('#btn-start-exile').onclick = () => launchVote(true);
+    layout.querySelector('#btn-start-nom')?.addEventListener('click', () => launchVote(false));
+    layout.querySelector('#btn-start-exile')?.addEventListener('click', () => launchVote(true));
 
     layout.querySelector('#btn-end-day-exec')?.addEventListener('click', () => {
       stopTimerInterval();
@@ -348,6 +401,7 @@ function renderDayScreen(root) {
   root.appendChild(layout);
 }
 
+// Swipe Voting registers swipes ANYWHERE on the screen!
 function renderSwipeVoteScreen(root) {
   const s = store.state;
   if (!s || !activeVoteContext) return navigate('day');
@@ -419,6 +473,20 @@ function renderSwipeVoteScreen(root) {
     navigate('day');
   };
 
+  let startY = 0;
+  screen.onpointerdown = (e) => {
+    if (e.target.closest('button')) return;
+    startY = e.clientY;
+    screen.setPointerCapture(e.pointerId);
+  };
+  screen.onpointerup = (e) => {
+    if (startY === 0) return;
+    const dy = e.clientY - startY;
+    startY = 0;
+    if (dy < -40) recordVote(1);
+    else if (dy > 40) recordVote(0);
+  };
+
   const draw = () => {
     const voter = store.state.seats[orderIndices[cursor]];
     const isBansheeDouble = !isExile && voter.trueCharacterId === 'banshee' &&
@@ -431,7 +499,7 @@ function renderSwipeVoteScreen(root) {
       </div>
 
       <div id="sv-card" class="swipe-card">
-        <div class="muted" style="font-size:12px;">Swipe UP to Vote • Swipe DOWN to Skip</div>
+        <div class="muted" style="font-size:12px;">Swipe UP anywhere to Vote • Swipe DOWN anywhere to Skip</div>
         <h1 style="margin:4px 0;">${escapeHtml(voter.name)}</h1>
         <div>
           ${!registersAsAlive(voter)
@@ -453,98 +521,105 @@ function renderSwipeVoteScreen(root) {
     screen.querySelector('#sv-btn-yes').onclick = () => recordVote(1);
     screen.querySelector('#sv-btn-two')?.addEventListener('click', () => recordVote(2));
     screen.querySelector('#sv-cancel').onclick = () => { activeVoteContext = null; navigate('day'); };
-
-    const card = screen.querySelector('#sv-card');
-    let startY = 0;
-    card.onpointerdown = (e) => {
-      if (e.target.closest('button')) return;
-      startY = e.clientY;
-      card.setPointerCapture(e.pointerId);
-    };
-    card.onpointerup = (e) => {
-      if (startY === 0) return;
-      const dy = e.clientY - startY;
-      startY = 0;
-      if (dy < -42) recordVote(1);
-      else if (dy > 42) recordVote(0);
-    };
   };
 
   draw();
   root.appendChild(screen);
 }
 
+// Script-filtered Day Event Logger (with Show All toggle & NO "(Actor)" tag!)
 function openDayEventLoggerModal() {
   const s = store.state;
-  openModal({
-    title: 'Log Day Event',
-    bodyHtml: `
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        <select id="de-type">
-          <option value="slayer">Slayer Shot (Resolves Kill!)</option>
-          <option value="gossip">Gossip Statement</option>
-          <option value="savant">Savant Visit</option>
-          <option value="artist">Artist Question</option>
-          <option value="fisherman">Fisherman Advice</option>
-          <option value="juggler">Juggler Guesses</option>
-          <option value="yaggababble">Yaggababble Phrase (+1)</option>
-          <option value="psychopath">Psychopath Day Kill</option>
-          <option value="bigwig">Big Wig Kill Defender (Non-Exec)</option>
-          <option value="matron">Matron Swap Seats (Actor + Target)</option>
-          <option value="damsel_guess">Minion Guesses Damsel</option>
-          <option value="note">General Day Note</option>
-        </select>
-        <select id="de-seat">
-          ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)} (Actor)</option>`).join('')}
-        </select>
-      </div>
-      <select id="de-target" style="width:100%;margin-top:8px;">
-        <option value="">-- Target Seat (if applicable) --</option>
-        ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
-      </select>
-      <textarea id="de-txt" rows="3" placeholder="Details / statement..." style="width:100%;margin-top:8px;"></textarea>
-      <label style="display:flex;align-items:center;gap:6px;margin-top:6px;">
-        <input id="de-flag" type="checkbox" style="min-height:auto;" /> Trigger / Statement True / Success
-      </label>
-    `,
-    footerHtml: `<button id="de-save" class="btn btn-primary">Record &amp; Apply</button>`,
-    onMount: (m) => {
-      m.querySelector('#de-save').onclick = () => {
-        const type = m.querySelector('#de-type').value;
-        const seatIdx = Number(m.querySelector('#de-seat').value);
-        const tgtRaw = m.querySelector('#de-target').value;
-        const tgtIdx = tgtRaw === '' ? null : Number(tgtRaw);
-        const txt = m.querySelector('#de-txt').value.trim();
-        const flag = m.querySelector('#de-flag').checked;
+  let showAll = false;
 
-        let winCheck = null;
-        store.commit((d) => {
-          const actorSeat = d.seats[seatIdx];
-          const targetSeat = tgtIdx != null ? d.seats[tgtIdx] : null;
-          if (type === 'yaggababble') d.nightState.yaggababblePhrasesToday += 1;
-          if (type === 'slayer' && targetSeat) {
-            const res = resolveSlayerShot(d, actorSeat, targetSeat);
-            res.events.forEach((ev) => showToast(ev.message));
-            winCheck = checkWinConditions(d);
-          } else if (type === 'psychopath' && targetSeat) {
-            attemptKill(d, targetSeat, { cause: 'psychopath', sourceSeat: actorSeat });
-            winCheck = checkWinConditions(d);
-          } else if (type === 'bigwig' && targetSeat) {
-            bigWigKillDefender(d, targetSeat);
-            winCheck = checkWinConditions(d);
-          } else if (type === 'matron' && targetSeat) {
-            matronSwapSeats(d, seatIdx, tgtIdx);
-          }
-          const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${actorSeat?.name}${targetSeat ? ` -> ${targetSeat.name}` : ''}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
-          d.dayState.dayEvents.push(summary);
-          d.timeline.push({ phaseLabel: `Day ${d.dayNumber}`, seatIndex: seatIdx, text: summary });
-        });
-        closeModal();
-        if (winCheck) openEndGameModal(winCheck);
-        else navigate('day');
-      };
-    }
-  });
+  const ALL_DAY_EVENTS = [
+    { id: 'slayer', role: 'slayer', label: 'Slayer Shot (Resolves Kill!)' },
+    { id: 'gossip', role: 'gossip', label: 'Gossip Public Statement' },
+    { id: 'savant', role: 'savant', label: 'Savant Visit' },
+    { id: 'artist', role: 'artist', label: 'Artist Question' },
+    { id: 'fisherman', role: 'fisherman', label: 'Fisherman Advice' },
+    { id: 'juggler', role: 'juggler', label: 'Juggler Guesses' },
+    { id: 'tinker', role: 'tinker', label: 'Kill Tinker Now' },
+    { id: 'yaggababble', role: 'yaggababble', label: 'Yaggababble Phrase (+1)' },
+    { id: 'psychopath', role: 'psychopath', label: 'Psychopath Day Kill' },
+    { id: 'damsel', role: 'damsel', label: 'Minion Guesses Damsel' },
+    { id: 'bigwig', role: 'bigwig', label: 'Big Wig Kill Defender (Non-Exec)' },
+    { id: 'matron', role: 'matron', label: 'Matron Swap Seats' },
+    { id: 'note', role: null, label: 'General Day Note' }
+  ];
+
+  const draw = () => {
+    const activeIds = new Set([...(s.script.charIds || []), ...(s.fabledIds || []), ...(s.loricIds || [])]);
+    const filtered = showAll ? ALL_DAY_EVENTS : ALL_DAY_EVENTS.filter((e) => !e.role || activeIds.has(e.role));
+
+    openModal({
+      title: 'Log Day Event',
+      bodyHtml: `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <small class="muted">Showing ${showAll ? 'all' : 'script-relevant'} events</small>
+          <label style="font-size:12px;"><input id="de-all" type="checkbox" ${showAll ? 'checked' : ''} style="min-height:auto;" /> Show All Events</label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <select id="de-type">
+            ${filtered.map((e) => `<option value="${e.id}">${escapeHtml(e.label)}</option>`).join('')}
+          </select>
+          <select id="de-seat">
+            ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}${s.mode === 'st' && x.trueCharacterId ? ` (${escapeHtml(getCharDef(s.script, x.trueCharacterId)?.name || '')})` : ''}</option>`).join('')}
+          </select>
+        </div>
+        <select id="de-target" style="width:100%;margin-top:8px;">
+          <option value="">-- Target Player (if applicable) --</option>
+          ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
+        </select>
+        <textarea id="de-txt" rows="3" placeholder="Details / statement..." style="width:100%;margin-top:8px;"></textarea>
+        <label style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+          <input id="de-flag" type="checkbox" style="min-height:auto;" /> Trigger / Statement True / Success
+        </label>
+      `,
+      footerHtml: `<button id="de-save" class="btn btn-primary">Record &amp; Apply</button>`,
+      onMount: (m) => {
+        m.querySelector('#de-all').onchange = (e) => { showAll = e.target.checked; draw(); };
+        m.querySelector('#de-save').onclick = () => {
+          const type = m.querySelector('#de-type').value;
+          const seatIdx = Number(m.querySelector('#de-seat').value);
+          const tgtRaw = m.querySelector('#de-target').value;
+          const tgtIdx = tgtRaw === '' ? null : Number(tgtRaw);
+          const txt = m.querySelector('#de-txt').value.trim();
+          const flag = m.querySelector('#de-flag').checked;
+
+          let winCheck = null;
+          store.commit((d) => {
+            const actorSeat = d.seats[seatIdx];
+            const targetSeat = tgtIdx != null ? d.seats[tgtIdx] : null;
+            if (type === 'yaggababble') d.nightState.yaggababblePhrasesToday += 1;
+            if (type === 'tinker') {
+              attemptKill(d, actorSeat, { cause: 'tinker' });
+              winCheck = checkWinConditions(d);
+            } else if (type === 'slayer' && targetSeat) {
+              const res = resolveSlayerShot(d, actorSeat, targetSeat);
+              res.events.forEach((ev) => showToast(ev.message));
+              winCheck = checkWinConditions(d);
+            } else if (type === 'psychopath' && targetSeat) {
+              attemptKill(d, targetSeat, { cause: 'psychopath', sourceSeat: actorSeat });
+              winCheck = checkWinConditions(d);
+            } else if (type === 'bigwig' && targetSeat) {
+              bigWigKillDefender(d, targetSeat);
+              winCheck = checkWinConditions(d);
+            } else if (type === 'matron' && targetSeat) {
+              matronSwapSeats(d, seatIdx, tgtIdx);
+            }
+            const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${actorSeat?.name}${targetSeat ? ` -> ${targetSeat.name}` : ''}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
+            d.dayState.dayEvents.push(summary);
+            logTimeline(d, { phaseLabel: `Day ${d.dayNumber}`, seatIndex: seatIdx, kind: 'day_action', text: summary });
+          });
+          closeModal();
+          if (winCheck) openEndGameModal(winCheck);
+          else navigate('day');
+        };
+      }
+    });
+  };
+  draw();
 }
 
 function renderGrimRevealScreen(root) {

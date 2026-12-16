@@ -6,6 +6,8 @@ import {
   deleteSaveSlot,
   listPlayers,
   ensurePlayer,
+  getPlayerUsageCount,
+  deletePlayer,
   suggestPlayers,
   renamePlayer,
   mergePlayers,
@@ -39,7 +41,6 @@ export function registerMenuAndStatsScreens() {
   registerScreen('templates', renderTemplatesAndBackup);
 }
 
-// ---------- 1. Main Menu ----------
 async function renderMainMenu(root) {
   const active = store.state || (await getActiveSession());
   const wrap = document.createElement('div');
@@ -77,7 +78,7 @@ async function renderMainMenu(root) {
       </button>
       <button class="menu-tile" data-go="player_stats">
         <div class="menu-tile-title">👥 Player Stats</div>
-        <div class="menu-tile-desc">Player win rates, Good/Evil splits, top characters, plus Rename/Merge profiles.</div>
+        <div class="menu-tile-desc">Player win rates, Good/Evil splits, top characters, plus Rename/Merge/Delete.</div>
       </button>
       <button class="menu-tile" data-go="player_history">
         <div class="menu-tile-title">🧭 Player History</div>
@@ -108,20 +109,21 @@ async function renderMainMenu(root) {
   root.appendChild(wrap);
 }
 
-// ---------- 2. New Game Wizard (ST vs Player Mode + Script + Players) ----------
 async function renderNewGameWizard(root) {
-  const savedScripts = await listSavedScripts();
+  let savedScripts = await listSavedScripts();
   const templates = await listTemplates();
   const settings = await getSettings();
 
   let selectedMode = 'st';
+  let selectedScriptKey = `builtin:${BUILTIN_SCRIPTS[0].id}`;
   let selectedScript = parseScriptJson(BUILTIN_SCRIPTS[0].raw, BUILTIN_SCRIPTS[0].name);
   let draftPlayers = [];
 
   const wrap = document.createElement('div');
   wrap.className = 'scroll-screen';
 
-  const draw = () => {
+  const draw = async () => {
+    savedScripts = await listSavedScripts();
     wrap.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <h2 style="margin:0;">Start New Game</h2>
@@ -145,10 +147,10 @@ async function renderNewGameWizard(root) {
             <div class="grim-sidebar-title">2. Select Script</div>
             <select id="ng-script-select" style="width:100%;margin-top:6px;">
               <optgroup label="Official Editions">
-                ${BUILTIN_SCRIPTS.map((s) => `<option value="builtin:${s.id}" ${selectedScript.id === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                ${BUILTIN_SCRIPTS.map((s) => `<option value="builtin:${s.id}" ${selectedScriptKey === `builtin:${s.id}` ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
               </optgroup>
               ${savedScripts.length ? `<optgroup label="Saved Scripts">
-                ${savedScripts.map((s) => `<option value="saved:${s.id}" ${selectedScript.id === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                ${savedScripts.map((s) => `<option value="saved:${s.id}" ${selectedScriptKey === `saved:${s.id}` ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
               </optgroup>` : ''}
             </select>
             <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
@@ -204,6 +206,7 @@ async function renderNewGameWizard(root) {
 
     wrap.querySelector('#ng-script-select').onchange = (e) => {
       const val = e.target.value;
+      selectedScriptKey = val;
       if (val.startsWith('builtin:')) {
         const b = BUILTIN_SCRIPTS.find((x) => x.id === val.slice(8));
         if (b) selectedScript = parseScriptJson(b.raw, b.name);
@@ -221,7 +224,8 @@ async function renderNewGameWizard(root) {
         const text = await file.text();
         const parsed = parseScriptJson(text, file.name.replace(/\.json$/i, ''));
         selectedScript = parsed;
-        await saveScriptTemplate({ name: parsed.name, author: parsed.author, raw: JSON.parse(text) });
+        const saved = await saveScriptTemplate({ name: parsed.name, author: parsed.author, raw: JSON.parse(text) });
+        selectedScriptKey = `saved:${saved.id}`;
         showToast(`Loaded "${parsed.name}"`);
         draw();
       } catch (err) {
@@ -240,7 +244,8 @@ async function renderNewGameWizard(root) {
               const txt = m.querySelector('#paste-scr-box').value;
               const parsed = parseScriptJson(txt, 'Pasted Script');
               selectedScript = parsed;
-              await saveScriptTemplate({ name: parsed.name, author: parsed.author, raw: JSON.parse(txt) });
+              const saved = await saveScriptTemplate({ name: parsed.name, author: parsed.author, raw: JSON.parse(txt) });
+              selectedScriptKey = `saved:${saved.id}`;
               closeModal();
               showToast(`Loaded "${parsed.name}"`);
               draw();
@@ -289,9 +294,35 @@ async function renderNewGameWizard(root) {
 
     wrap.querySelector('#ng-add-player').onclick = () => addName(inputEl.value);
     inputEl.onkeydown = (e) => { if (e.key === 'Enter') addName(inputEl.value); };
+
     wrap.querySelectorAll('[data-rm]').forEach((b) => {
-      b.onclick = () => {
-        draftPlayers.splice(Number(b.dataset.rm), 1);
+      b.onclick = async () => {
+        const idx = Number(b.dataset.rm);
+        const removed = draftPlayers[idx];
+        draftPlayers.splice(idx, 1);
+        if (removed?.playerId) {
+          const usage = await getPlayerUsageCount(removed.playerId);
+          if (usage.games === 0) {
+            openModal({
+              title: `Delete "${removed.name}"?`,
+              bodyHtml: `<p>"${escapeHtml(removed.name)}" has 0 recorded games. Keep them in your saved players list or delete permanently?</p>`,
+              footerHtml: `
+                <button id="del-keep" class="btn btn-ghost">Keep in List</button>
+                <button id="del-perm" class="btn btn-evil">Delete Permanently</button>
+              `,
+              onMount: (m) => {
+                m.querySelector('#del-keep').onclick = () => { closeModal(); draw(); };
+                m.querySelector('#del-perm').onclick = async () => {
+                  await deletePlayer(removed.playerId);
+                  closeModal();
+                  showToast(`Deleted "${removed.name}"`);
+                  draw();
+                };
+              }
+            });
+            return;
+          }
+        }
         draw();
       };
     });
@@ -312,7 +343,6 @@ async function renderNewGameWizard(root) {
   root.appendChild(wrap);
 }
 
-// ---------- 3. Load Game ----------
 async function renderLoadGame(root) {
   const saves = await listSaves();
   const wrap = document.createElement('div');
@@ -359,7 +389,6 @@ async function renderLoadGame(root) {
   root.appendChild(wrap);
 }
 
-// ---------- 4. Game Stats ----------
 async function renderGameStats(root) {
   const history = await listGameHistory();
   let modeFilter = 'st';
@@ -411,7 +440,6 @@ async function renderGameStats(root) {
   root.appendChild(wrap);
 }
 
-// ---------- 5. Game History ----------
 async function renderGameHistory(root) {
   const history = await listGameHistory();
   const wrap = document.createElement('div');
@@ -475,15 +503,15 @@ async function renderGameHistory(root) {
   root.appendChild(wrap);
 }
 
-// ---------- 6. Player Stats (+ Rename & Merge Profiles) ----------
 async function renderPlayerStats(root) {
-  const players = await listPlayers();
+  let players = await listPlayers();
   const history = await listGameHistory();
   let modeFilter = 'st';
   const wrap = document.createElement('div');
   wrap.className = 'scroll-screen';
 
-  const draw = () => {
+  const draw = async () => {
+    players = await listPlayers();
     const pStats = computePlayerStats(history, players, modeFilter);
     wrap.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -517,6 +545,7 @@ async function renderPlayerStats(root) {
               <div style="display:flex;gap:6px;">
                 <button class="btn btn-sm btn-ghost" data-rename="${ps.playerId}" data-name="${escapeHtml(ps.name)}">Rename</button>
                 <button class="btn btn-sm btn-ghost" data-merge="${ps.playerId}" data-name="${escapeHtml(ps.name)}">Merge</button>
+                <button class="btn btn-sm btn-ghost" data-delplr="${ps.playerId}" data-name="${escapeHtml(ps.name)}" data-games="${ps.games}">🗑</button>
               </div>
             </div>
           `;
@@ -537,7 +566,7 @@ async function renderPlayerStats(root) {
               try {
                 await renamePlayer(b.dataset.rename, m.querySelector('#ren-input').value);
                 closeModal();
-                renderPlayerStats(root);
+                draw();
               } catch (err) {
                 showToast(err.message);
               }
@@ -560,9 +589,23 @@ async function renderPlayerStats(root) {
               if (!targetId) return;
               await mergePlayers(b.dataset.merge, targetId);
               closeModal();
-              renderPlayerStats(root);
+              draw();
             };
           }
+        });
+      };
+    });
+
+    wrap.querySelectorAll('[data-delplr]').forEach((b) => {
+      b.onclick = () => {
+        const gamesCnt = Number(b.dataset.games);
+        const msg = gamesCnt > 0
+          ? `"${b.dataset.name}" appears in ${gamesCnt} saved game(s). Remove them from the saved players list?`
+          : `Delete "${b.dataset.name}" permanently from your player list?`;
+        confirmPopup(`Delete "${b.dataset.name}"?`, msg, async () => {
+          await deletePlayer(b.dataset.delplr);
+          showToast(`Deleted "${b.dataset.name}"`);
+          draw();
         });
       };
     });
@@ -571,7 +614,6 @@ async function renderPlayerStats(root) {
   root.appendChild(wrap);
 }
 
-// ---------- 7. Player History ----------
 async function renderPlayerHistory(root) {
   const players = await listPlayers();
   const history = await listGameHistory();
@@ -622,7 +664,6 @@ async function renderPlayerHistory(root) {
   root.appendChild(wrap);
 }
 
-// ---------- 8. Templates, Settings, & Export/Import Backup ----------
 async function renderTemplatesAndBackup(root) {
   const scripts = await listSavedScripts();
   const templates = await listTemplates();

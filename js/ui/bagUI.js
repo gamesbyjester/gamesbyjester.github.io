@@ -460,6 +460,7 @@ function runPostRealBagPrompts() {
     const validTowns = s.seats.filter((x) => getCharDef(s.script, x.trueCharacterId)?.team === 'townsfolk');
     return openModal({
       title: 'Pick a Player to be the Drunk',
+      closeOnBackdrop: false,
       bodyHtml: `<div class="bag-team-grid">${validTowns.map((x) => `<button class="btn btn-good" data-pd="${x.seatIndex}">${escapeHtml(x.name)} (${escapeHtml(getCharDef(s.script, x.trueCharacterId)?.name)})</button>`).join('')}</div>`,
       onMount: (m) => {
         m.querySelectorAll('[data-pd]').forEach((b) => {
@@ -491,6 +492,7 @@ function runPostRealBagPrompts() {
 
     return openModal({
       title: validNeighbors.length ? 'Pick Good Neighbor to be the Marionette' : 'No Good Neighbors! Convert Minion to Marionette (Old role becomes Bluff)',
+      closeOnBackdrop: false,
       bodyHtml: `<div class="bag-team-grid">${candidates.map((x) => `<button class="btn btn-evil" data-pm="${x.seatIndex}">${escapeHtml(x.name)} (${escapeHtml(getCharDef(s.script, x.trueCharacterId)?.name)})</button>`).join('')}</div>`,
       onMount: (m) => {
         m.querySelectorAll('[data-pm]').forEach((b) => {
@@ -514,6 +516,7 @@ function runPostRealBagPrompts() {
   if (viSeats.length > 1 && !viSeats.some((x) => x.reminders.some((r) => r.text === 'Drunk'))) {
     return openModal({
       title: 'Pick 1 Village Idiot to be Drunk',
+      closeOnBackdrop: false,
       bodyHtml: `<div class="bag-team-grid">${viSeats.map((x) => `<button class="btn btn-primary" data-vi="${x.seatIndex}">${escapeHtml(x.name)}</button>`).join('')}</div>`,
       onMount: (m) => {
         m.querySelectorAll('[data-vi]').forEach((b) => {
@@ -547,7 +550,10 @@ export function openBluffsPromptModal() {
   const isTeensy = nonTravN <= 6;
   const toymaker = s.fabledIds.includes('toymaker');
   const atheist = s.seats.some((x) => x.trueCharacterId === 'atheist');
-  if (atheist || (isTeensy && !toymaker)) return;
+  if (atheist || (isTeensy && !toymaker)) {
+    showToast('No Demon Bluffs required in this mode.');
+    return;
+  }
 
   const valid = getValidDemonBluffs(s);
   const picked = new Set(s.demonBluffs || []);
@@ -555,6 +561,7 @@ export function openBluffsPromptModal() {
   const draw = () => {
     openModal({
       title: `Select 3 Demon Bluffs (${picked.size}/3)`,
+      closeOnBackdrop: false,
       bodyHtml: `
         <p class="muted" style="font-size:12px;">Not-in-play Good characters (perceived roles of Drunk/Marionette are included).</p>
         <div class="bag-team-grid">

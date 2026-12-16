@@ -18,6 +18,7 @@ import {
 } from '../storage.js';
 import { registersAsAlive, recomputeAuras, applyAlignmentChange } from '../engine.js';
 import { buildGameHistoryRecord } from '../stats.js';
+import { openBluffsPromptModal } from './bagUI.js';
 import { registerScreen, navigate, showToast, openModal, closeModal, confirmPopup, escapeHtml } from './router.js';
 
 let moveMode = false;
@@ -32,8 +33,15 @@ function renderGrimScreen(root) {
   if (!state) return navigate('menu');
   const isPlayerMode = state.mode === 'player';
 
+  // Always clear root so direct re-renders (Move Mode / Gyro toggles) immediately replace DOM!
+  root.innerHTML = '';
+
   const layout = document.createElement('div');
-  layout.className = 'grim-layout';
+  layout.className = `grim-layout ${moveMode ? 'move-mode' : ''}`;
+  const nightBtnLabel = state.nightState?.active
+    ? `🌙 Resume Night ${state.nightNumber}`
+    : `🌙 Begin Night ${state.nightNumber + 1}`;
+
   layout.innerHTML = `
     <div id="grim-stage" class="grim-stage">
       <div id="grim-transform" class="grim-transform-layer">
@@ -67,7 +75,8 @@ function renderGrimScreen(root) {
         <div class="grim-sidebar-group">
           <div class="grim-sidebar-title">Storyteller Flow</div>
           <button id="btn-open-bag" class="btn btn-sm btn-primary">🎒 Build Bag</button>
-          <button id="btn-begin-night" class="btn btn-sm btn-good">🌙 Begin Night ${state.nightNumber + 1}</button>
+          <button id="btn-edit-bluffs" class="btn btn-sm btn-ghost">🎭 Bluffs (${state.demonBluffs?.length || 0}/3)</button>
+          <button id="btn-begin-night" class="btn btn-sm btn-good">${nightBtnLabel}</button>
           <button id="btn-open-day" class="btn btn-sm btn-green">☀️ Day &amp; Voting</button>
         </div>
       ` : `
@@ -99,7 +108,6 @@ function renderGrimScreen(root) {
   const mount = layout.querySelector('#grim-tokens-mount');
   const hub = layout.querySelector('#center-hub');
 
-  // Render Fabled & Loric badges
   const flBar = layout.querySelector('#sidebar-fl-badges');
   for (const id of [...(state.fabledIds || []), ...(state.loricIds || [])]) {
     const def = getCharDef(state.script, id);
@@ -114,8 +122,8 @@ function renderGrimScreen(root) {
     flBar.appendChild(badge);
   }
 
-  // Render tokens with Gyro rotation + bounding-box auto-zoom
   const renderTokens = () => {
+    if (!stage.isConnected) return;
     const rect = stage.getBoundingClientRect();
     const w = Math.max(300, rect.width || 600);
     const h = Math.max(220, rect.height || 340);
@@ -188,7 +196,7 @@ function renderGrimScreen(root) {
       token.appendChild(roleEl);
       mount.appendChild(token);
 
-      // Reminder cluster tucked toward circle center
+      // Clickable Reminder Tokens on Grim!
       if ((seat.reminders || []).length > 0) {
         const cluster = document.createElement('div');
         cluster.className = 'reminder-cluster';
@@ -197,16 +205,22 @@ function renderGrimScreen(root) {
         cluster.style.transform = 'translate(-50%, -50%)';
 
         const visible = seat.reminders.slice(0, 4);
-        for (const rem of visible) {
+        visible.forEach((rem, rIdx) => {
           const chip = document.createElement('div');
           chip.className = 'reminder-chip';
           chip.style.borderColor = rem.color || '#facc15';
           chip.style.background = rem.color ? `${rem.color}33` : '#1e293b';
+          chip.title = rem.text;
           chip.innerHTML = rem.iconType
             ? renderCustomIconHtml(rem.iconType, rem.iconValue, state.script.customChars)
             : `<span>${escapeHtml(rem.text.slice(0, 2).toUpperCase())}</span>`;
+          chip.onclick = (e) => {
+            if (moveMode) return;
+            e.stopPropagation();
+            openReminderDetailModal(seat.seatIndex, rIdx);
+          };
           cluster.appendChild(chip);
-        }
+        });
         if (seat.reminders.length > 4) {
           const extra = document.createElement('span');
           extra.className = 'reminder-chip-count';
@@ -216,7 +230,6 @@ function renderGrimScreen(root) {
         mount.appendChild(cluster);
       }
 
-      // Interaction: Tap vs Move Mode Drag/Swap/Discard
       if (!moveMode) {
         token.onclick = () => openSeatInspectorModal(seat.seatIndex);
       } else {
@@ -231,12 +244,10 @@ function renderGrimScreen(root) {
     renderTokens();
   };
 
-  // Hub click in Move Mode -> Add Seat
   hub.onclick = () => {
     if (moveMode) openAddSeatModal();
   };
 
-  // Sidebar Buttons
   layout.querySelector('#btn-toggle-move').onclick = () => {
     moveMode = !moveMode;
     renderGrimScreen(root);
@@ -290,6 +301,7 @@ function renderGrimScreen(root) {
   });
 
   layout.querySelector('#btn-open-bag')?.addEventListener('click', () => navigate('bag'));
+  layout.querySelector('#btn-edit-bluffs')?.addEventListener('click', () => openBluffsPromptModal());
   layout.querySelector('#btn-begin-night')?.addEventListener('click', () => navigate('night'));
   layout.querySelector('#btn-open-day')?.addEventListener('click', () => navigate('day'));
   layout.querySelector('#btn-player-notes')?.addEventListener('click', openPlayerNotesLogModal);
@@ -343,9 +355,45 @@ function renderGrimScreen(root) {
   layout.querySelector('#btn-end-game').onclick = () => openEndGameModal();
 }
 
-// ---------- Move Mode Drag / Drop-Swap / Center-Remove ----------
+function openReminderDetailModal(seatIndex, remIdx) {
+  const s = store.state;
+  const seat = s.seats[seatIndex];
+  const rem = seat?.reminders?.[remIdx];
+  if (!rem) return;
+  const srcDef = rem.sourceChar && rem.sourceChar !== 'custom' ? getCharDef(s.script, rem.sourceChar) : null;
+
+  openModal({
+    title: `Reminder on ${seat.name}`,
+    bodyHtml: `
+      <div class="card" style="display:flex;align-items:center;gap:12px;">
+        <div class="reminder-chip" style="width:36px;height:36px;border-color:${rem.color || '#facc15'};">
+          ${rem.iconType ? renderCustomIconHtml(rem.iconType, rem.iconValue, s.script.customChars) : escapeHtml(rem.text.slice(0, 2))}
+        </div>
+        <div>
+          <strong style="font-size:16px;">${escapeHtml(rem.text)}</strong>
+          <div class="muted" style="font-size:12px;">
+            Source: ${escapeHtml(srcDef?.name || 'Custom')} • Expires: ${escapeHtml(rem.expires || 'manual')}
+          </div>
+          ${srcDef?.ability ? `<div style="font-size:12px;margin-top:4px;">${escapeHtml(srcDef.ability)}</div>` : ''}
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button id="rd-rm" class="btn btn-evil">Remove Reminder</button>
+      <button id="rd-ok" class="btn btn-primary">Close</button>
+    `,
+    onMount: (m) => {
+      m.querySelector('#rd-ok').onclick = closeModal;
+      m.querySelector('#rd-rm').onclick = () => {
+        store.commit((d) => { d.seats[seatIndex].reminders.splice(remIdx, 1); });
+        closeModal();
+        navigate('grim');
+      };
+    }
+  });
+}
+
 function attachDragHandlers(el, seatIndex, stage, hub, state) {
-  let startX = 0, startY = 0;
   let stageRect = null;
   let swapTargetIdx = null;
   let overHub = false;
@@ -354,8 +402,6 @@ function attachDragHandlers(el, seatIndex, stage, hub, state) {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
     stageRect = stage.getBoundingClientRect();
-    startX = e.clientX;
-    startY = e.clientY;
     el.classList.add('dragging');
 
     const onMove = (ev) => {
@@ -364,12 +410,10 @@ function attachDragHandlers(el, seatIndex, stage, hub, state) {
       el.style.left = `${px}px`;
       el.style.top = `${py}px`;
 
-      // Detect overlap with center hub
       const hubRect = hub.getBoundingClientRect();
       overHub = ev.clientX >= hubRect.left && ev.clientX <= hubRect.right && ev.clientY >= hubRect.top && ev.clientY <= hubRect.bottom;
       hub.classList.toggle('drop-target', overHub);
 
-      // Detect overlap with another seat token for Swap
       swapTargetIdx = null;
       stage.querySelectorAll('.seat-token').forEach((other) => {
         other.classList.remove('swap-hover');
@@ -436,7 +480,6 @@ function attachDragHandlers(el, seatIndex, stage, hub, state) {
   };
 }
 
-// ---------- Add Seat Modal ----------
 function openAddSeatModal() {
   const s = store.state;
   openModal({
@@ -489,7 +532,6 @@ function openAddSeatModal() {
   });
 }
 
-// ---------- Seat Inspector Modal ----------
 export function openSeatInspectorModal(seatIndex) {
   const s = store.state;
   const seat = s.seats[seatIndex];
@@ -609,9 +651,7 @@ export function openSeatInspectorModal(seatIndex) {
           const target = d.seats[seatIndex];
           const next = target.alignment === 'good' ? 'evil' : 'good';
           const res = applyAlignmentChange(d, target, next, { sourceChar: 'ST' });
-          if (res.blockedBy) {
-            showToast(res.blockedBy);
-          }
+          if (res.blockedBy) showToast(res.blockedBy);
         });
         openSeatInspectorModal(seatIndex);
       };
@@ -675,7 +715,6 @@ export function openSeatInspectorModal(seatIndex) {
   });
 }
 
-// ---------- Character Picker (Script vs All Characters + Travellers) ----------
 function openCharacterPickerModal(seatIndex) {
   const s = store.state;
   let showAll = false;
@@ -751,7 +790,6 @@ function openCharacterPickerModal(seatIndex) {
   draw();
 }
 
-// ---------- 3-Category Reminder Picker (Relevant / Script / Custom) ----------
 async function openReminderPickerModal(seatIndex) {
   let tab = 'relevant';
   let customPresets = await listCustomReminders();
@@ -763,7 +801,6 @@ async function openReminderPickerModal(seatIndex) {
     const s = store.state;
     customPresets = await listCustomReminders();
 
-    // Gather Relevant vs Script reminder buckets
     const inPlayIds = new Set();
     for (const seat of s.seats) {
       if (seat.trueCharacterId) inPlayIds.add(seat.trueCharacterId);
@@ -787,7 +824,6 @@ async function openReminderPickerModal(seatIndex) {
         (isRel ? relevantRems : scriptRems).push({ ...r, sourceChar: id, sourceName: def.name });
       }
       for (const g of def.remindersGlobal || []) {
-        // Global reminders (e.g. Is The Drunk) are always Relevant if on script!
         relevantRems.push({ text: g, expires: 'permanent', maxCount: 1, sourceChar: id, sourceName: def.name });
       }
     }
@@ -854,7 +890,6 @@ async function openReminderPickerModal(seatIndex) {
     } else if (tab === 'script') {
       tabBody = `<div class="bag-team-grid">${renderListHtml(scriptRems)}</div>`;
     } else {
-      // Custom Tab with Categorized Icon Picker + Saved Presets (Save / Edit / Delete)
       let iconCells = '';
       if (iconCategory === 'svg') {
         iconCells = CUSTOM_SVG_ICONS.map((ic) => `<button class="icon-pick-cell ${draftCustom.iconValue === ic.id ? 'selected' : ''}" data-ic-type="svg" data-ic-val="${ic.id}" title="${ic.label}">${ic.svg}</button>`).join('');
@@ -991,8 +1026,7 @@ async function openReminderPickerModal(seatIndex) {
   draw();
 }
 
-// ---------- Bluffs & Accused-Of Picker ----------
-function openTagPickerModal(seatIndex, field /* 'bluffs' | 'accusedOf' */) {
+function openTagPickerModal(seatIndex, field) {
   const s = store.state;
   openModal({
     title: field === 'bluffs' ? `Add Bluff for ${s.seats[seatIndex].name}` : `Accused ${s.seats[seatIndex].name} of Being...`,
@@ -1023,7 +1057,6 @@ function openTagPickerModal(seatIndex, field /* 'bluffs' | 'accusedOf' */) {
   });
 }
 
-// ---------- Amnesiac / Wizard / Homebrew Custom Timing Modal ----------
 function openCustomWakeConfigModal(charId) {
   const s = store.state;
   const cfg = s.customNightConfig[charId] || { wakeMode: 'default', firstPos: 25, otherPos: 25, notes: '' };
@@ -1065,7 +1098,6 @@ function openCustomWakeConfigModal(charId) {
   });
 }
 
-// ---------- Fabled & Loric Manager ----------
 function openFabledLoricModal() {
   const fabledList = ALL_CHARACTER_LIST.filter((c) => c.team === 'fabled');
   const loricList = ALL_CHARACTER_LIST.filter((c) => c.team === 'loric');
@@ -1115,7 +1147,6 @@ function openFabledLoricModal() {
   draw();
 }
 
-// ---------- Player Mode Personal Night Notes Log ----------
 function openPlayerNotesLogModal() {
   const draw = () => {
     const s = store.state;
@@ -1152,7 +1183,6 @@ function openPlayerNotesLogModal() {
   draw();
 }
 
-// ---------- End Game & Winner Override Modal ----------
 export function openEndGameModal(autoWinner = null) {
   const s = store.state;
   let winTeam = autoWinner?.team || s.winner?.team || 'good';
@@ -1163,6 +1193,7 @@ export function openEndGameModal(autoWinner = null) {
   const draw = () => {
     openModal({
       title: 'End Game & Record Winners',
+      closeOnBackdrop: false,
       bodyHtml: `
         <div style="display:flex;gap:8px;margin-bottom:8px;">
           <button id="eg-good" class="btn ${winTeam === 'good' ? 'btn-good' : 'btn-ghost'}" style="flex:1;">GOOD WINS</button>

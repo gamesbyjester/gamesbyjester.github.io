@@ -96,7 +96,7 @@ export function validateBagSetup(state) {
   let selT = 0, selO = 0, selM = 0, selD = 0, total = 0;
   for (const [id, qty] of Object.entries(counts)) {
     if (!qty) continue;
-    if (id === 'lilmonsta') continue; // bag-disabled: never consumes a physical bag slot
+    if (id === 'lilmonsta') continue;
     const def = getCharDef(state.script, id);
     if (!def) continue;
     total += qty;
@@ -142,10 +142,12 @@ export function validateBagSetup(state) {
   };
 }
 
+// Shuffle / Random Bag Generator (supports duplicatable roles like Village Idiot, Pope, Atheist, Legion)
 export function generateRandomBag(state) {
   const N = state.seats.filter((s) => !s.isTraveller).length;
   const pinned = new Set(state.bagConfig?.pinnedIds || []);
   const lilMonstaActive = Boolean(state.bagConfig?.lilMonstaActive);
+  const allowPopeDupes = isLoricActive(state, 'pope');
   const byTeam = { townsfolk: [], outsider: [], minion: [], demon: [] };
 
   for (const id of state.script.charIds) {
@@ -154,8 +156,8 @@ export function generateRandomBag(state) {
     if (def && byTeam[def.team]) byTeam[def.team].push(id);
   }
 
-  const pick = (arr, excludeSet) => {
-    const pool = arr.filter((id) => !excludeSet.has(id));
+  const pick = (arr, excludeSet, allowDupes = false) => {
+    const pool = allowDupes ? arr : arr.filter((id) => !excludeSet.has(id));
     if (pool.length === 0) return null;
     return pool[Math.floor(Math.random() * pool.length)];
   };
@@ -182,6 +184,11 @@ export function generateRandomBag(state) {
   if (chosen.has('summoner')) { targetD = 0; }
   if (chosen.has('kazali') || chosen.has('lordoftyphon')) { targetM = 0; }
   if (chosen.has('atheist')) { targetD = 0; targetM = 0; }
+  if (chosen.has('legion')) {
+    targetM = 0;
+    const legionCount = Math.max(Math.ceil(N * 0.55), N - 3);
+    counts.legion = legionCount;
+  }
 
   while ([...chosen].filter((id) => getCharDef(state.script, id)?.team === 'minion').length < targetM) {
     const m = pick(byTeam.minion, chosen);
@@ -196,7 +203,7 @@ export function generateRandomBag(state) {
   if (chosen.has('godfather')) targetO += Math.random() < 0.5 ? -1 : 1;
   if (chosen.has('balloonist') && Math.random() < 0.5) targetO += 1;
   if (isFabledActive(state, 'sentinel')) targetO += [-1, 0, 1][Math.floor(Math.random() * 3)];
-  targetO = Math.max(0, Math.min(N - targetM - targetD, targetO));
+  targetO = Math.max(0, Math.min(N - targetM - (counts.legion || targetD), targetO));
 
   if (chosen.has('huntsman') && !chosen.has('damsel') && byTeam.outsider.includes('damsel')) {
     counts.damsel = 1; chosen.add('damsel');
@@ -205,19 +212,49 @@ export function generateRandomBag(state) {
     counts.king = 1; chosen.add('king');
   }
 
-  while ([...chosen].filter((id) => getCharDef(state.script, id)?.team === 'outsider').length < targetO) {
-    const o = pick(byTeam.outsider, chosen);
+  const allowGoodDups = allowPopeDupes || chosen.has('atheist');
+
+  while (Object.entries(counts).filter(([id]) => getCharDef(state.script, id)?.team === 'outsider').reduce((a, [, q]) => a + q, 0) < targetO) {
+    const o = pick(byTeam.outsider, chosen, allowGoodDups);
     if (!o) break;
-    counts[o] = 1;
+    counts[o] = (counts[o] || 0) + 1;
     chosen.add(o);
   }
 
   const totalSoFar = () => Object.values(counts).reduce((a, b) => a + b, 0);
-  while (totalSoFar() < N) {
-    const t = pick(byTeam.townsfolk, chosen);
+
+  // If Village Idiot was pinned or randomly chosen, allow 1..3 copies when slots permit
+  const addTownsfolk = (t) => {
+    if (!t) return;
+    if (t === 'villageidiot' && !counts.villageidiot) {
+      const remaining = N - totalSoFar();
+      const copies = Math.min(remaining, [1, 2, 3][Math.floor(Math.random() * 3)]);
+      counts.villageidiot = Math.max(1, copies);
+      chosen.add('villageidiot');
+    } else {
+      counts[t] = (counts[t] || 0) + 1;
+      chosen.add(t);
+    }
+  };
+
+  if (counts.villageidiot && counts.villageidiot === 1 && !pinned.has('villageidiot') && totalSoFar() < N) {
+    const extra = Math.min(N - totalSoFar(), Math.floor(Math.random() * 3));
+    counts.villageidiot += extra;
+  }
+
+  let guard = 0;
+  while (totalSoFar() < N && guard++ < 60) {
+    const canDupTownsfolk = allowGoodDups || (byTeam.townsfolk.includes('villageidiot') && (counts.villageidiot || 0) > 0 && (counts.villageidiot || 0) < 3);
+    let pool = byTeam.townsfolk.filter((id) => {
+      if (id === 'villageidiot') return (counts.villageidiot || 0) < (allowGoodDups ? 99 : 3);
+      return allowGoodDups || !chosen.has(id);
+    });
+    if (pool.length === 0 && canDupTownsfolk && (counts.villageidiot || 0) < 3) {
+      pool = ['villageidiot'];
+    }
+    const t = pool[Math.floor(Math.random() * pool.length)];
     if (!t) break;
-    counts[t] = 1;
-    chosen.add(t);
+    addTownsfolk(t);
   }
 
   return counts;

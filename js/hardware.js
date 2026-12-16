@@ -6,8 +6,8 @@ class GyroManager {
     this.enabled = false;
     this.frozen = false;
     this.calibrating = false;
-    this.homeOffsetDeg = 0; // raw heading calibrated as 0 rotation
-    this.manualAngleDeg = 0; // base manual orientation from calibration slider
+    this.homeOffsetDeg = 0;
+    this.manualAngleDeg = 0;
     this.currentSmoothedHeading = 0;
     this.sinAvg = 0;
     this.cosAvg = 1;
@@ -65,11 +65,13 @@ class GyroManager {
     this._emit();
   }
 
+  // When turning clockwise (+delta heading), tokens counter-rotate (-delta) on screen
+  // so the player directly in front of the user stays fixed at the top of the circle.
   getActiveRotationDeg() {
     if (!this.enabled) return 0;
     if (this.calibrating) return this.manualAngleDeg;
     const delta = this.currentSmoothedHeading - this.homeOffsetDeg;
-    return this.manualAngleDeg + delta;
+    return this.manualAngleDeg - delta;
   }
 
   _extractLandscapeHeading(e) {
@@ -79,7 +81,6 @@ class GyroManager {
     }
     if (e.alpha == null) return null;
 
-    // 3D rotation matrix yaw projection compensated for landscape tilt & screen orientation
     const degToRad = Math.PI / 180;
     const alpha = (e.alpha || 0) * degToRad;
     const beta = (e.beta || 0) * degToRad;
@@ -89,7 +90,6 @@ class GyroManager {
     const cB = Math.cos(beta), sB = Math.sin(beta);
     const cG = Math.cos(gamma), sG = Math.sin(gamma);
 
-    // Direction of device top vector projected onto Earth XY plane
     const vx = -cA * sG - sA * sB * cG;
     const vy = -sA * sG + cA * sB * cG;
     let heading = (Math.atan2(vx, vy) * 180) / Math.PI;
@@ -116,7 +116,7 @@ class GyroManager {
         this.homeOffsetDeg = raw;
       }
     } else {
-      const k = 0.22; // smooth circular low-pass
+      const k = 0.22;
       this.sinAvg = this.sinAvg * (1 - k) + s * k;
       this.cosAvg = this.cosAvg * (1 - k) + c * k;
       this.currentSmoothedHeading = ((Math.atan2(this.sinAvg, this.cosAvg) * 180) / Math.PI + 360) % 360;
@@ -133,7 +133,6 @@ class GyroManager {
 
 export const gyro = new GyroManager();
 
-// Compute rotated pixel positions around stage center (cx, cy) + bounding-box auto-zoom
 export function computeRotatedLayout(seats, stageW, stageH, angleDeg) {
   const cx = stageW / 2;
   const cy = stageH / 2;
@@ -172,7 +171,6 @@ export function computeRotatedLayout(seats, stageW, stageH, angleDeg) {
   const points = rawPoints.map((p) => {
     const px = cx + p.rx * scale;
     const py = cy + p.ry * scale;
-    // Inward vector toward center for reminder cluster placement
     const dx = cx - px;
     const dy = cy - py;
     const len = Math.hypot(dx, dy) || 1;
@@ -188,7 +186,6 @@ export function computeRotatedLayout(seats, stageW, stageH, angleDeg) {
   return { scale, points };
 }
 
-// ---------- Wake Lock ----------
 class WakeLockManager {
   constructor() {
     this.sentinel = null;
@@ -224,7 +221,6 @@ class WakeLockManager {
 
 export const wakeLock = new WakeLockManager();
 
-// ---------- Offline WebAudio Alarm & Vibration ----------
 let audioCtx = null;
 
 export function unlockAudio() {
@@ -233,7 +229,6 @@ export function unlockAudio() {
     if (!Ctx) return;
     if (!audioCtx) audioCtx = new Ctx();
     if (audioCtx.state === 'suspended') audioCtx.resume();
-    // Silent tick to ensure iOS Safari unlocks playback
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     gain.gain.value = 0.0001;
@@ -256,7 +251,7 @@ export function playTimerAlarm({ sound = true, vibrate = true } = {}) {
     if (audioCtx.state === 'suspended') audioCtx.resume();
 
     const now = audioCtx.currentTime;
-    const freqs = [587.33, 739.99, 880, 1174.66]; // pleasant resonant clocktower chime
+    const freqs = [587.33, 739.99, 880, 1174.66];
     freqs.forEach((freq, idx) => {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();

@@ -1,5 +1,6 @@
 import { store } from '../state.js';
 import { getCharDef } from '../scriptLoader.js';
+import { ALL_CHARACTER_LIST } from '../data/characters.js';
 import { bindIconImg, createFallbackBadgeDataUrl } from '../icons.js';
 import { wakeLock } from '../hardware.js';
 import {
@@ -20,25 +21,21 @@ import {
   applyCharacterChange,
   onPlayerTargeted,
   expireReminders,
-  checkWinConditions
+  checkWinConditions,
+  logTimeline
 } from '../engine.js';
-import { buildNightQueue, computeInfoOptions, buildSpyGrimSnapshot } from '../nightLogic.js';
+import {
+  NIGHT_ACTION_SPEC,
+  buildNightQueue,
+  computeInfoOptions,
+  buildSpyGrimSnapshot,
+  getPairRoleSuggestions,
+  insertFollowUpSubstep,
+  scheduleGainedAbilityStep
+} from '../nightLogic.js';
 import { registerScreen, navigate, showToast, openModal, closeModal, escapeHtml } from './router.js';
 import { attachSlideHandler } from './bagUI.js';
 import { openEndGameModal } from './grimCanvas.js';
-
-const CHOICE_ROLES = new Set([
-  'fortuneteller', 'chambermaid', 'seamstress', 'dreamer', 'villageidiot',
-  'sailor', 'exorcist', 'innkeeper', 'gambler', 'monk', 'courtier', 'professor',
-  'snakecharmer', 'philosopher', 'acrobat', 'engineer', 'huntsman', 'lycanthrope',
-  'nightwatchman', 'preacher', 'butler', 'goon', 'ogre', 'poisoner', 'widow',
-  'devilsadvocate', 'cerenovus', 'pithag', 'witch', 'fearmonger', 'harpy',
-  'organgrinder', 'summoner', 'assassin', 'godfather', 'imp', 'zombuul', 'pukka',
-  'shabaloth', 'po', 'fanggu', 'nodashii', 'vortox', 'lordoftyphon', 'vigormortis',
-  'ojo', 'alhadikhia', 'lleech', 'lilmonsta', 'kazali', 'lunatic', 'bureaucrat',
-  'thief', 'bonecollector', 'harlot', 'barista', 'cacklejack', 'barber', 'hatter',
-  'king', 'bountyhunter', 'highpriestess'
-]);
 
 export function registerNightScreen() {
   registerScreen('night', renderNightScreen);
@@ -64,9 +61,24 @@ function startNewNightIfNeeded(state) {
     d.nightState.active = true;
     d.nightState.stepIndex = 0;
     d.nightState.queue = buildNightQueue(d);
-    d.timeline.push({ phaseLabel: `Night ${d.nightNumber}`, text: `Night ${d.nightNumber} begins.` });
+    logTimeline(d, { phaseLabel: `Night ${d.nightNumber}`, kind: 'phase', text: `Night ${d.nightNumber} begins.` });
   }, { recordUndo: false });
   store.createNightBoundaryAutoSave('start');
+}
+
+function filterCharactersForSpec(state, pickCharMode, showAllOverride) {
+  const baseList = showAllOverride
+    ? ALL_CHARACTER_LIST.filter((c) => !['fabled', 'loric', 'traveller'].includes(c.team))
+    : (state.script.charIds || []).map((id) => getCharDef(state.script, id)).filter(Boolean);
+
+  if (pickCharMode === 'minion') return baseList.filter((c) => c.team === 'minion');
+  if (pickCharMode === 'demon') return baseList.filter((c) => c.team === 'demon');
+  if (pickCharMode === 'good') return baseList.filter((c) => c.team === 'townsfolk' || c.team === 'outsider');
+  if (pickCharMode === 'evil') return baseList.filter((c) => c.team === 'minion' || c.team === 'demon');
+  if (pickCharMode === 'cerenovus_list') {
+    return baseList.filter((c) => c.team === 'townsfolk' || c.team === 'outsider' || c.id === 'goblin');
+  }
+  return baseList;
 }
 
 function renderNightScreen(root) {
@@ -75,14 +87,46 @@ function renderNightScreen(root) {
   startNewNightIfNeeded(s);
   wakeLock.acquire();
 
+  let lastRenderedStepKey = null;
   let pickedSeatIndices = [];
   let selectedInfoVal = null;
-  let selectedMulti = { p1: '', p2: '', char1: '', char2: '', customText: '' };
+  let selectedCharId = '';
+  let pairPrimaryIdx = null;
+  let pairWrongIdx = null;
+  let pairPickTarget = 'primary'; // 'primary' | 'wrong'
   let choiceRevealed = false;
   let overrideMode = false;
+  let showAllCharPicker = false;
+  let customOverrideText = '';
 
   const container = document.createElement('div');
   container.className = 'night-console';
+
+  const resetStepLocalState = (state, step) => {
+    pickedSeatIndices = [];
+    selectedInfoVal = null;
+    selectedCharId = '';
+    pairPrimaryIdx = null;
+    pairWrongIdx = null;
+    pairPickTarget = 'primary';
+    choiceRevealed = false;
+    overrideMode = false;
+    showAllCharPicker = false;
+    customOverrideText = '';
+
+    const spec = NIGHT_ACTION_SPEC[step?.slotId] || {};
+    if (spec.mode === 'pair_role') {
+      const sug = getPairRoleSuggestions(state, step.slotId);
+      if (sug.prePrimarySeatIndex != null) {
+        pairPrimaryIdx = sug.prePrimarySeatIndex;
+        selectedCharId = state.seats[pairPrimaryIdx]?.trueCharacterId || '';
+      }
+      if (sug.preWrongSeatIndex != null) pairWrongIdx = sug.preWrongSeatIndex;
+    } else if (step?.type === 'wake' && spec.hasInfo && (spec.pickPlayers || 0) === 0 && step.seatIndex != null) {
+      const infoRes = computeInfoOptions(state, state.seats[step.seatIndex], step.slotId, []);
+      if (infoRes.recommendedValue != null) selectedInfoVal = infoRes.recommendedValue;
+    }
+  };
 
   const draw = () => {
     const state = store.state;
@@ -90,6 +134,12 @@ function renderNightScreen(root) {
     const queue = ns.queue || [];
     const step = queue[ns.stepIndex] || queue[queue.length - 1];
     if (!step) return;
+
+    const stepKey = `${ns.stepIndex}_${step.slotId}_${step.type}`;
+    if (stepKey !== lastRenderedStepKey) {
+      lastRenderedStepKey = stepKey;
+      resetStepLocalState(state, step);
+    }
 
     const sideHtml = `
       <aside class="night-side">
@@ -118,6 +168,49 @@ function renderNightScreen(root) {
           <h2 style="margin:8px 0;">${escapeHtml(step.title)}</h2>
           <p class="muted">${escapeHtml(step.reminderText)}</p>
           <button id="n-next" class="btn btn-primary btn-lg">Continue →</button>
+        </div>
+      `;
+    } else if (step.type === 'setup_reminder') {
+      mainHtml = `
+        <div class="card" style="background:#0a0d16;border-color:#eab308;">
+          <span class="pill pill-warn">Setup Reminder Required</span>
+          <h2 style="margin:6px 0;">${escapeHtml(step.title || `Setup ${step.slotId}`)}</h2>
+          <p class="muted">${escapeHtml(step.description || step.reminderText)}</p>
+          ${step.slotId === 'stormcatcher' ? `
+            <select id="sr-char" style="width:100%;margin-bottom:8px;">
+              ${state.script.charIds.filter((id) => ['townsfolk', 'outsider'].includes(getCharDef(state.script, id)?.team)).map((id) => `<option value="${id}">${escapeHtml(getCharDef(state.script, id)?.name)}</option>`).join('')}
+            </select>
+            <button id="sr-storm-ok" class="btn btn-primary">Set Stormcaught Character →</button>
+          ` : `<div id="sr-grim-box" class="mini-grim-wrap" style="width:360px;height:250px;"></div>
+               <button id="n-next" class="btn btn-sm btn-ghost" style="margin-top:6px;">Skip →</button>`}
+        </div>
+      `;
+    } else if (step.type === 'st_decision') {
+      const target = state.seats[step.seatIndex];
+      mainHtml = `
+        <div class="card" style="background:#0a0d16;border-color:#a855f7;">
+          <span class="pill pill-accent">Storyteller Decision (Does Not Wake)</span>
+          <h2 style="margin:6px 0;">${escapeHtml(step.title)}</h2>
+          <p class="muted">${escapeHtml(step.reminderText)}</p>
+          <div style="display:flex;gap:10px;margin-top:10px;">
+            <button id="n-kill-tinker" class="btn btn-evil btn-lg">☠ Kill ${escapeHtml(target?.name)} Tonight</button>
+            <button id="n-next" class="btn btn-green btn-lg">Keep Alive / Next →</button>
+          </div>
+        </div>
+      `;
+    } else if (step.type === 'st_prep') {
+      const target = state.seats[step.seatIndex];
+      const droisoned = target ? (isDroisoned(state, target) || target.trueCharacterId === 'drunk') : false;
+      mainHtml = `
+        <div class="card" style="background:#0a0d16;border-color:#3b82f6;">
+          <span class="pill pill-good">Prep Day Info Ahead of Dawn</span>
+          <h2 style="margin:6px 0;">${escapeHtml(step.title)}</h2>
+          <p class="muted">${escapeHtml(step.reminderText)} ${droisoned ? '<strong class="text-warn">(Player is Droisoned/Drunk!)</strong>' : ''}</p>
+          <textarea id="n-prep-txt" rows="3" placeholder="Write statements/advice for tomorrow's private chat..." style="width:100%;"></textarea>
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <button id="n-save-prep" class="btn btn-primary">Save to Day Checklist &amp; Next →</button>
+            <button id="n-next" class="btn btn-ghost">Skip →</button>
+          </div>
         </div>
       `;
     } else if (step.type === 'system' && step.slotId === 'dusk') {
@@ -180,14 +273,29 @@ function renderNightScreen(root) {
           </div>
         </div>
       `;
+    } else if (step.type === 'followup') {
+      mainHtml = `
+        <div class="card" style="background:#0a0d16;border-color:#a855f7;">
+          <span class="pill pill-accent">Follow-Up Wake (Does not count for Chambermaid)</span>
+          <h2 style="margin:6px 0;">${escapeHtml(step.title)}</h2>
+          <p>${escapeHtml(step.reminderText)}</p>
+          <div style="display:flex;gap:8px;margin-top:10px;">
+            <button id="n-show-followup-card" class="btn btn-primary btn-lg">Show Nightcard</button>
+            <button id="n-next" class="btn btn-green">Done / Next Step →</button>
+          </div>
+        </div>
+      `;
     } else {
+      // Standard Character or Fabled/Loric Wake driven strictly by NIGHT_ACTION_SPEC
       const seat = step.seatIndex != null ? state.seats[step.seatIndex] : null;
+      const spec = NIGHT_ACTION_SPEC[step.slotId] || { pickPlayers: 0, hasInfo: false };
       const droisoned = seat ? (isDroisoned(state, seat) || seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette') : false;
-      const isChoiceRole = CHOICE_ROLES.has(step.slotId);
       const isGrimSeer = step.slotId === 'spy' || step.slotId === 'widow';
       const pickedSeats = pickedSeatIndices.map((idx) => state.seats[idx]).filter(Boolean);
-      const infoRes = seat ? computeInfoOptions(state, seat, step.slotId, pickedSeats) : { options: [], kind: 'none' };
+      const infoRes = seat && spec.hasInfo ? computeInfoOptions(state, seat, step.slotId, pickedSeats) : { options: [], validSeatHints: {} };
+      const hintsRes = seat && spec.useHints ? computeInfoOptions(state, seat, step.slotId, pickedSeats) : infoRes;
       const demonKillBlocked = ns.demonNoKillTonight || isPrincessBlockingDemonKill(state);
+      const hasChoiceCard = Boolean(spec.choiceCardPrompt);
 
       mainHtml = `
         <div class="card" style="background:#0a0d16;border-color:#2c354f;">
@@ -218,34 +326,36 @@ function renderNightScreen(root) {
             </div>
           ` : ''}
 
-          ${isChoiceRole && !choiceRevealed ? `
+          ${spec.mode === 'pair_role' ? renderPairRoleSectionHtml(state, step.slotId, selectedCharId, pairPrimaryIdx, pairWrongIdx, pairPickTarget, droisoned, overrideMode) : ''}
+
+          ${spec.mode !== 'pair_role' && hasChoiceCard && !choiceRevealed ? `
             <div style="display:flex;gap:8px;margin-bottom:8px;">
               <button id="n-show-choice-card" class="btn btn-good">Show "Choose" Nightcard</button>
               <button id="n-skip-choice-card" class="btn btn-ghost">Enter Player Choice Directly ↓</button>
             </div>
           ` : ''}
 
-          ${(!isChoiceRole || choiceRevealed) ? `
-            ${isChoiceRole ? `
+          ${spec.mode !== 'pair_role' && (!hasChoiceCard || choiceRevealed) ? `
+            ${spec.pickPlayers > 0 ? `
               <div style="margin-bottom:8px;">
-                <small class="muted">Tap player(s) chosen (${pickedSeatIndices.length} selected):</small>
+                <small class="muted">Tap player(s) (${pickedSeatIndices.length}/${spec.pickPlayers}):</small>
                 <div id="mini-grim-box" class="mini-grim-wrap"></div>
-                <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
-                  ${['pithag', 'dreamer', 'ojo', 'cerenovus', 'philosopher', 'courtier', 'gambler', 'summoner', 'engineer'].includes(step.slotId) ? `
-                    <select id="n-char-pick">
-                      <option value="">-- Select Character --</option>
-                      ${state.script.charIds.map((cid) => `<option value="${cid}" ${selectedMulti.char1 === cid ? 'selected' : ''}>${escapeHtml(getCharDef(state.script, cid)?.name || cid)}</option>`).join('')}
-                    </select>
-                  ` : ''}
-                  ${step.slotId === 'alhadikhia' && pickedSeatIndices.length === 3 ? `<button id="n-alhad-run" class="btn btn-sm btn-evil">Run Al-Hadikhia Live/Die Sequence</button>` : ''}
-                  <button id="n-apply-choice" class="btn btn-sm btn-green">Confirm Choice &amp; Apply State</button>
-                </div>
               </div>
             ` : ''}
 
-            ${renderInfoSectionHtml(state, step.slotId, infoRes, selectedInfoVal, selectedMulti, overrideMode)}
+            ${spec.booleanChoice ? `
+              <div style="display:flex;gap:8px;margin-bottom:8px;">
+                ${spec.booleanChoice.map((opt) => `<button class="btn ${selectedInfoVal === opt ? 'btn-primary' : 'btn-ghost'}" data-bool-choice="${escapeHtml(opt)}">${escapeHtml(opt)}</button>`).join('')}
+              </div>
+            ` : ''}
+
+            ${spec.pickChar ? renderFilteredCharPickerHtml(state, spec, selectedCharId, showAllCharPicker, infoRes) : ''}
+
+            ${spec.hasInfo ? renderAllInfoOptionsHtml(infoRes, selectedInfoVal, overrideMode, customOverrideText) : ''}
 
             <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+              ${(spec.pickPlayers > 0 || spec.pickChar || spec.booleanChoice) && !spec.hasInfo ? `<button id="n-apply-choice" class="btn btn-green">Confirm &amp; Apply</button>` : ''}
+              ${step.slotId === 'alhadikhia' && pickedSeatIndices.length === 3 ? `<button id="n-alhad-run" class="btn btn-evil">Run Al-Hadikhia Live/Die Sequence</button>` : ''}
               ${seat ? `<button id="n-show-info-card" class="btn btn-primary btn-lg">Show Nightcard</button>` : ''}
               <button id="n-toggle-override" class="btn btn-sm ${overrideMode ? 'btn-warn' : 'btn-ghost'}">ST Override</button>
               <button id="n-next" class="btn btn-green">Done / Next Step →</button>
@@ -253,18 +363,19 @@ function renderNightScreen(root) {
           ` : ''}
         </div>
       `;
+
+      // Attach hints safely inside render scope
+      container._hintsRes = hintsRes;
     }
 
     container.innerHTML = `<div class="night-main">${mainHtml}</div>${sideHtml}`;
 
+    // ---------- Event Wiring ----------
     container.querySelector('#n-to-grim')?.addEventListener('click', () => navigate('grim'));
     container.querySelector('#n-custom-card')?.addEventListener('click', openCustomNightcardModal);
     container.querySelectorAll('[data-jump]').forEach((b) => {
       b.onclick = () => {
         store.commit((d) => { d.nightState.stepIndex = Number(b.dataset.jump); });
-        pickedSeatIndices = [];
-        selectedInfoVal = null;
-        choiceRevealed = false;
         draw();
       };
     });
@@ -278,14 +389,75 @@ function renderNightScreen(root) {
           d.nightState.stepIndex += 1;
         }
       });
-      pickedSeatIndices = [];
-      selectedInfoVal = null;
-      choiceRevealed = false;
-      overrideMode = false;
       draw();
     };
 
     container.querySelector('#n-next')?.addEventListener('click', advanceStep);
+
+    // Setup Reminder Step Wiring
+    const srBox = container.querySelector('#sr-grim-box');
+    if (srBox) {
+      const n = state.seats.length;
+      state.seats.forEach((p, idx) => {
+        const angle = -Math.PI / 2 + (idx / Math.max(1, n)) * Math.PI * 2;
+        const btn = document.createElement('button');
+        const cName = getCharDef(state.script, p.trueCharacterId)?.name || '?';
+        btn.className = `mini-seat ${p.alignment === 'good' ? 'hint-blue' : 'hint-dim'}`;
+        btn.style.left = `${50 + 42 * Math.cos(angle)}%`;
+        btn.style.top = `${50 + 40 * Math.sin(angle)}%`;
+        btn.textContent = `${p.name} (${cName})`;
+        btn.onclick = () => {
+          store.commit((d) => {
+            d.seats[p.seatIndex].reminders.push({
+              uid: `sr_${step.slotId}_${Date.now()}`,
+              text: step.reminderText,
+              sourceChar: step.slotId,
+              expires: 'permanent',
+              color: '#eab308'
+            });
+          });
+          showToast(`Placed "${step.reminderText}" on ${p.name}`);
+          advanceStep();
+        };
+        srBox.appendChild(btn);
+      });
+    }
+
+    container.querySelector('#sr-storm-ok')?.addEventListener('click', () => {
+      const cid = container.querySelector('#sr-char').value;
+      store.commit((d) => { d.specialState.stormcaughtCharId = cid; });
+      showToast(`Stormcaught set to ${getCharDef(state.script, cid)?.name}`);
+      advanceStep();
+    });
+
+    // Tinker ST Decision Wiring
+    container.querySelector('#n-kill-tinker')?.addEventListener('click', () => {
+      store.commit((d) => {
+        const k = attemptKill(d, d.seats[step.seatIndex], { cause: 'tinker' });
+        k.events.forEach((e) => showToast(e.message));
+      });
+      advanceStep();
+    });
+
+    // Day Prep Wiring (Savant / Fisherman / Amnesiac)
+    container.querySelector('#n-save-prep')?.addEventListener('click', () => {
+      const txt = container.querySelector('#n-prep-txt').value.trim();
+      if (txt) {
+        store.commit((d) => {
+          const entry = `[Prep ${getCharDef(d.script, step.slotId)?.name}] ${d.seats[step.seatIndex]?.name}: ${txt}`;
+          d.dayState.dayEvents.push(entry);
+          d.dayState.checklist.push({ id: `prep_${Date.now()}`, text: entry, done: false, isCustom: true });
+        });
+        showToast('Saved prep info to Day Checklist!');
+      }
+      advanceStep();
+    });
+
+    // Follow-Up Substep Nightcard (never auto-advances!)
+    container.querySelector('#n-show-followup-card')?.addEventListener('click', () => {
+      const p = step.nightcardPayload;
+      showNightcardOverlay([p], { stripRoleForTor: step.stripRoleForTor }, () => draw());
+    });
 
     container.querySelector('#n-pukka-resolve')?.addEventListener('click', () => {
       store.commit((d) => {
@@ -355,8 +527,9 @@ function renderNightScreen(root) {
         d.dayState.timers.stage = 'private';
         d.dayState.timers.remaining = d.dayState.timers.presets.private;
         d.dayState.timers.running = false;
-        d.dayState.checklist = generateDailyChecklist(d);
-        d.timeline.push({ phaseLabel: `Dawn — Day ${d.dayNumber}`, text: `Town wakes on Day ${d.dayNumber}.` });
+        const prepItems = (d.dayState.checklist || []).filter((c) => c.text.startsWith('[Prep '));
+        d.dayState.checklist = [...generateDailyChecklist(d), ...prepItems];
+        logTimeline(d, { phaseLabel: `Dawn — Day ${d.dayNumber}`, kind: 'phase', text: `Town wakes on Day ${d.dayNumber}.` });
         winRes = checkWinConditions(d);
       });
       await store.createNightBoundaryAutoSave('end');
@@ -370,7 +543,7 @@ function renderNightScreen(root) {
       const damselInPlay = state.seats.some((x) => x.trueCharacterId === 'damsel');
       const pages = [{ title: 'THIS IS YOUR DEMON', subtitle: [demon?.name, magician?.name].filter(Boolean).join(' / ') || 'None' }];
       if (damselInPlay) pages.push({ title: 'THESE CHARACTERS ARE IN PLAY', charId: 'damsel', subtitle: 'A Damsel is in play' });
-      showNightcardOverlay(pages, { stripRoleForTor: false }, advanceStep);
+      showNightcardOverlay(pages, { stripRoleForTor: false }, () => draw());
     });
 
     container.querySelector('#n-show-demon-card')?.addEventListener('click', () => {
@@ -382,7 +555,7 @@ function renderNightScreen(root) {
         { title: 'THESE CHARACTERS ARE NOT IN PLAY', charIds: state.demonBluffs || [], subtitle: (state.demonBluffs || []).map((id) => getCharDef(state.script, id)?.name || id).join(' • ') }
       ];
       if (king) pages.push({ title: 'THIS PLAYER IS THE KING', subtitle: king.name });
-      showNightcardOverlay(pages, { stripRoleForTor: false }, advanceStep);
+      showNightcardOverlay(pages, { stripRoleForTor: false }, () => draw());
     });
 
     container.querySelector('#n-edit-fake-grim')?.addEventListener('click', openFakeGrimEditorModal);
@@ -391,27 +564,19 @@ function renderNightScreen(root) {
       const useFake = isDroisoned(state, seat);
       const snap = buildSpyGrimSnapshot(state, useFake);
       if (snap.blockedByPoppyGrower) {
-        showNightcardOverlay([{ title: 'GRIMOIRE BLOCKED', subtitle: 'Poppy Grower is in play.' }], { stripRoleForTor: false }, advanceStep);
+        showNightcardOverlay([{ title: 'GRIMOIRE BLOCKED', subtitle: 'Poppy Grower is in play.' }], { stripRoleForTor: false }, () => draw());
       } else {
         const lines = snap.seats.map((x) => `${x.name}: ${getCharDef(state.script, x.trueCharacterId)?.name || 'Unknown'} (${x.alignment})${!registersAsAlive(x) ? ' [DEAD]' : ''}`);
-        showNightcardOverlay([{ title: 'GRIMOIRE', bodyLines: lines }], { stripRoleForTor: false }, advanceStep);
+        showNightcardOverlay([{ title: 'GRIMOIRE', bodyLines: lines }], { stripRoleForTor: false }, () => draw());
       }
     });
 
     container.querySelector('#n-show-choice-card')?.addEventListener('click', () => {
       const def = getCharDef(state.script, step.slotId);
       const seat = state.seats[step.seatIndex];
-      const prompt = step.slotId === 'chambermaid'
-        ? 'Pick 2 alive players (not yourself)'
-        : step.slotId === 'fortuneteller' || step.slotId === 'seamstress'
-        ? 'Choose 2 players'
-        : step.slotId === 'alhadikhia'
-        ? 'Choose 3 players (or skip)'
-        : step.slotId === 'shabaloth'
-        ? 'Choose 2 players'
-        : 'Make your choice';
+      const spec = NIGHT_ACTION_SPEC[step.slotId] || {};
       showNightcardOverlay(
-        [{ title: def?.name || 'Ability', charId: step.slotId, alignment: seat?.alignment, subtitle: prompt }],
+        [{ title: def?.name || 'Ability', charId: step.slotId, alignment: seat?.alignment, subtitle: spec.choiceCardPrompt || 'Make your choice' }],
         { stripRoleForTor: isLoricActive(state, 'tor') && !seat?.isDead },
         () => { choiceRevealed = true; draw(); }
       );
@@ -419,70 +584,185 @@ function renderNightScreen(root) {
 
     container.querySelector('#n-skip-choice-card')?.addEventListener('click', () => { choiceRevealed = true; draw(); });
 
-    const miniBox = container.querySelector('#mini-grim-box');
-    if (miniBox) {
+    // Pair + Role (Washerwoman / Librarian / Investigator) Wiring
+    container.querySelector('#pr-role-sel')?.addEventListener('change', (e) => {
+      selectedCharId = e.target.value;
+      const sug = getPairRoleSuggestions(state, step.slotId);
+      const holders = sug.inPlayRoleHolders[selectedCharId];
+      if (holders && holders.length > 0 && selectedCharId !== 'zero_outsiders') {
+        pairPrimaryIdx = holders[0];
+        if (pairWrongIdx === pairPrimaryIdx) pairWrongIdx = null;
+      }
+      draw();
+    });
+    container.querySelector('#pr-mode-primary')?.addEventListener('click', () => { pairPickTarget = 'primary'; draw(); });
+    container.querySelector('#pr-mode-wrong')?.addEventListener('click', () => { pairPickTarget = 'wrong'; draw(); });
+    const prBox = container.querySelector('#pr-grim-box');
+    if (prBox) {
       const n = state.seats.length;
       state.seats.forEach((p, idx) => {
         const angle = -Math.PI / 2 + (idx / Math.max(1, n)) * Math.PI * 2;
-        const x = 50 + 42 * Math.cos(angle);
-        const y = 50 + 40 * Math.sin(angle);
         const btn = document.createElement('button');
-        const isSelfDisallowed = ['chambermaid', 'monk', 'butler', 'ogre', 'seamstress', 'bureaucrat', 'thief'].includes(step.slotId) && p.seatIndex === step.seatIndex;
-        const deadDisallowed = ['chambermaid', 'sailor', 'lycanthrope', 'devilsadvocate', 'harlot'].includes(step.slotId) && !registersAsAlive(p);
-        btn.className = `mini-seat ${pickedSeatIndices.includes(p.seatIndex) ? 'selected' : ''} ${(isSelfDisallowed || deadDisallowed) ? 'disabled' : ''} ${!registersAsAlive(p) ? 'dead' : ''}`;
-        btn.style.left = `${x}%`;
-        btn.style.top = `${y}%`;
+        const cls = p.seatIndex === pairPrimaryIdx ? 'selected-alt' : p.seatIndex === pairWrongIdx ? 'selected-wrong' : '';
+        btn.className = `mini-seat ${cls}`;
+        btn.style.left = `${50 + 42 * Math.cos(angle)}%`;
+        btn.style.top = `${50 + 40 * Math.sin(angle)}%`;
         btn.textContent = p.name;
         btn.onclick = () => {
-          if (pickedSeatIndices.includes(p.seatIndex)) pickedSeatIndices = pickedSeatIndices.filter((x) => x !== p.seatIndex);
-          else pickedSeatIndices.push(p.seatIndex);
+          if (pairPickTarget === 'primary') {
+            pairPrimaryIdx = p.seatIndex;
+            if (pairWrongIdx === pairPrimaryIdx) pairWrongIdx = null;
+          } else {
+            pairWrongIdx = p.seatIndex;
+            if (pairPrimaryIdx === pairWrongIdx) pairPrimaryIdx = null;
+          }
+          draw();
+        };
+        prBox.appendChild(btn);
+      });
+    }
+
+    // Mini-Grim for Standard Picks (applying validSeatHints + filtering!)
+    const miniBox = container.querySelector('#mini-grim-box');
+    if (miniBox) {
+      const spec = NIGHT_ACTION_SPEC[step.slotId] || {};
+      const hints = container._hintsRes?.validSeatHints || {};
+      const n = state.seats.length;
+      state.seats.forEach((p, idx) => {
+        const angle = -Math.PI / 2 + (idx / Math.max(1, n)) * Math.PI * 2;
+        const btn = document.createElement('button');
+        const selfDisallowed = spec.excludeSelf && p.seatIndex === step.seatIndex;
+        const travDisallowed = spec.excludeTravellers && p.isTraveller;
+        const aliveDisallowed = spec.aliveOnly && !registersAsAlive(p);
+        const deadDisallowed = spec.deadOnly && registersAsAlive(p);
+        const lastNightDisallowed = spec.excludeLastNight && state.seats[step.seatIndex]?.lastNightChoice === p.seatIndex;
+        const hardDisabled = !overrideMode && (selfDisallowed || travDisallowed || aliveDisallowed || deadDisallowed || lastNightDisallowed);
+
+        let hintClass = '';
+        if (spec.useHints && p.seatIndex in hints) {
+          hintClass = hints[p.seatIndex] ? 'hint-good' : (overrideMode ? '' : 'hint-dim');
+        }
+
+        btn.className = `mini-seat ${hintClass} ${pickedSeatIndices.includes(p.seatIndex) ? 'selected' : ''} ${hardDisabled ? 'disabled' : ''} ${!registersAsAlive(p) ? 'dead' : ''}`;
+        btn.style.left = `${50 + 42 * Math.cos(angle)}%`;
+        btn.style.top = `${50 + 40 * Math.sin(angle)}%`;
+        btn.textContent = p.name;
+        btn.onclick = () => {
+          if (pickedSeatIndices.includes(p.seatIndex)) {
+            pickedSeatIndices = pickedSeatIndices.filter((x) => x !== p.seatIndex);
+          } else {
+            if (spec.pickPlayers === 1) pickedSeatIndices = [p.seatIndex];
+            else if (pickedSeatIndices.length < (spec.pickPlayers || 3)) pickedSeatIndices.push(p.seatIndex);
+          }
+          // Auto-recompute & auto-select recommended Info value when target picks change!
+          if (spec.hasInfo && step.seatIndex != null) {
+            const newInfo = computeInfoOptions(state, state.seats[step.seatIndex], step.slotId, pickedSeatIndices.map((i) => state.seats[i]));
+            selectedInfoVal = newInfo.recommendedValue;
+          }
           draw();
         };
         miniBox.appendChild(btn);
       });
     }
 
-    container.querySelector('#n-char-pick')?.addEventListener('change', (e) => { selectedMulti.char1 = e.target.value; });
-    container.querySelector('#n-apply-choice')?.addEventListener('click', () => {
-      applyNightStepChoice(step, pickedSeatIndices, selectedMulti);
-      draw();
+    container.querySelectorAll('[data-bool-choice]').forEach((b) => {
+      b.onclick = () => { selectedInfoVal = b.dataset.boolChoice; draw(); };
     });
-
+    container.querySelector('#n-char-pick')?.addEventListener('change', (e) => { selectedCharId = e.target.value; });
+    container.querySelector('#n-toggle-all-chars')?.addEventListener('click', () => { showAllCharPicker = !showAllCharPicker; draw(); });
     container.querySelectorAll('[data-info-opt]').forEach((b) => {
       b.onclick = () => { selectedInfoVal = b.dataset.infoOpt; draw(); };
     });
-    container.querySelector('#n-multi-p1')?.addEventListener('change', (e) => { selectedMulti.p1 = e.target.value; });
-    container.querySelector('#n-multi-p2')?.addEventListener('change', (e) => { selectedMulti.p2 = e.target.value; });
-    container.querySelector('#n-multi-c1')?.addEventListener('change', (e) => { selectedMulti.char1 = e.target.value; });
-    container.querySelector('#n-multi-c2')?.addEventListener('change', (e) => { selectedMulti.char2 = e.target.value; });
-    container.querySelector('#n-override-txt')?.addEventListener('input', (e) => { selectedMulti.customText = e.target.value; });
+    container.querySelector('#n-override-txt')?.addEventListener('input', (e) => { customOverrideText = e.target.value; });
     container.querySelector('#n-toggle-override')?.addEventListener('click', () => { overrideMode = !overrideMode; draw(); });
+
+    container.querySelector('#n-apply-choice')?.addEventListener('click', () => {
+      applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedInfoVal);
+      draw();
+    });
 
     container.querySelector('#n-show-info-card')?.addEventListener('click', () => {
       const seat = state.seats[step.seatIndex];
       const def = getCharDef(state.script, step.slotId);
-      const displayVal = overrideMode && selectedMulti.customText
-        ? selectedMulti.customText
-        : selectedInfoVal || [
-            selectedMulti.p1 !== '' ? state.seats[Number(selectedMulti.p1)]?.name : '',
-            selectedMulti.p2 !== '' ? state.seats[Number(selectedMulti.p2)]?.name : '',
-            selectedMulti.char1 ? getCharDef(state.script, selectedMulti.char1)?.name : '',
-            selectedMulti.char2 ? getCharDef(state.script, selectedMulti.char2)?.name : ''
-          ].filter(Boolean).join(' • ');
+      const spec = NIGHT_ACTION_SPEC[step.slotId] || {};
 
-      const infoData = computeInfoOptions(state, seat, step.slotId, pickedSeatIndices.map((i) => state.seats[i]));
-      const chosenOpt = infoData.options?.find((o) => o.value === selectedInfoVal);
+      if (spec.mode === 'pair_role') {
+        if (!selectedCharId) return showToast('Select a character (or 0 Outsiders) first.');
+        if (selectedCharId === 'zero_outsiders') {
+          showNightcardOverlay([{ title: def?.name, subtitle: '0 Outsiders in play' }], { stripRoleForTor: isLoricActive(state, 'tor') && !seat?.isDead }, () => draw());
+          return;
+        }
+        if (pairPrimaryIdx == null || pairWrongIdx == null) return showToast('Pick both Target Player and Wrong Player.');
+        const p1 = state.seats[pairPrimaryIdx];
+        const p2 = state.seats[pairWrongIdx];
+        store.commit((d) => {
+          for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.sourceChar !== step.slotId);
+          d.seats[pairPrimaryIdx].reminders.push({ uid: `pr1_${Date.now()}`, text: spec.remPrimary, sourceChar: step.slotId, expires: 'permanent', color: '#3b82f6' });
+          d.seats[pairWrongIdx].reminders.push({ uid: `pr2_${Date.now()}`, text: spec.remWrong, sourceChar: step.slotId, expires: 'permanent', color: '#64748b' });
+        });
+        const rDef = getCharDef(state.script, selectedCharId);
+        showNightcardOverlay([{
+          title: `${p1.name} & ${p2.name}`,
+          charId: selectedCharId,
+          subtitle: `One of these is the ${rDef?.name || selectedCharId}`
+        }], { stripRoleForTor: isLoricActive(state, 'tor') && !seat?.isDead }, () => draw());
+        return;
+      }
+
+      if (spec.gainedAbilityCard || spec.showsTargetRole) {
+        if (spec.gainedAbilityCard) {
+          if (!selectedCharId) return showToast('Select a character first.');
+          applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedInfoVal);
+          const gDef = getCharDef(state.script, selectedCharId);
+          showNightcardOverlay([{
+            title: `YOU ARE THE ${gDef?.name?.toUpperCase() || selectedCharId}`,
+            charId: selectedCharId,
+            alignment: seat?.alignment,
+            abilityText: gDef?.ability || ''
+          }], { stripRoleForTor: isLoricActive(state, 'tor') && !seat?.isDead }, () => draw());
+          return;
+        }
+        if (spec.showsTargetRole) {
+          if (pickedSeatIndices.length === 0) return showToast('Pick a player on the Mini-Grim first.');
+          applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedInfoVal);
+          const tSeat = state.seats[pickedSeatIndices[0]];
+          const tDef = getCharDef(state.script, tSeat.trueCharacterId);
+          showNightcardOverlay([{
+            title: tSeat.name,
+            charId: tSeat.trueCharacterId,
+            alignment: tSeat.alignment,
+            subtitle: tDef?.name || ''
+          }], { stripRoleForTor: isLoricActive(state, 'tor') && !seat?.isDead }, () => draw());
+          return;
+        }
+      }
+
+      // Standard Info / Choice Nightcard (NEVER falls back to literal "Information"!)
+      const val = overrideMode && customOverrideText
+        ? customOverrideText
+        : selectedInfoVal || (selectedCharId ? getCharDef(state.script, selectedCharId)?.name : '') || pickedSeatIndices.map((i) => state.seats[i]?.name).join(' & ');
+
+      if (!val) {
+        return showToast('Select an info option or target before showing the Nightcard.');
+      }
+
+      if (spec.reminderOnPick) {
+        applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedInfoVal);
+      }
+
+      const infoData = spec.hasInfo ? computeInfoOptions(state, seat, step.slotId, pickedSeats) : null;
+      const chosenOpt = infoData?.options?.find((o) => o.value === selectedInfoVal);
       if (chosenOpt && !chosenOpt.isTrue && isDroisoned(state, seat)) {
         store.commit((d) => { d.seats[seat.seatIndex].malfunctionedTonight = true; });
       }
 
       const pages = [{
         title: def?.name || step.slotId,
-        charId: selectedMulti.char1 || step.slotId,
+        charId: selectedCharId || step.slotId,
         alignment: seat?.alignment,
-        subtitle: displayVal || 'Information'
+        subtitle: val
       }];
-      showNightcardOverlay(pages, { stripRoleForTor: isLoricActive(state, 'tor') && !seat?.isDead }, advanceStep);
+      showNightcardOverlay(pages, { stripRoleForTor: isLoricActive(state, 'tor') && !seat?.isDead }, () => draw());
     });
   };
 
@@ -490,67 +770,106 @@ function renderNightScreen(root) {
   root.appendChild(container);
 }
 
-function renderInfoSectionHtml(state, roleId, infoRes, selectedInfoVal, selectedMulti, overrideMode) {
-  if (overrideMode) {
-    return `<input id="n-override-txt" placeholder="ST Override: type any text/value to show..." value="${escapeHtml(selectedMulti.customText)}" style="width:100%;" />`;
-  }
-  if (infoRes.options && infoRes.options.length > 0) {
-    return `
-      <div style="display:flex;flex-wrap:wrap;gap:6px;">
-        ${infoRes.options.map((opt) => {
-          const cls = opt.isTrue ? 'opt-blue' : opt.recommendedReason ? 'opt-green' : '';
-          const sel = selectedInfoVal === opt.value ? 'opt-selected' : '';
-          return `
-            <button class="night-option-pill ${cls} ${sel}" data-info-opt="${escapeHtml(opt.value)}" ${opt.forbidden ? 'disabled style="opacity:0.4;"' : ''}>
-              <strong>${escapeHtml(opt.label)}</strong>
-              ${opt.recommendedReason ? `<small class="text-green">${escapeHtml(opt.recommendedReason)}</small>` : ''}
-            </button>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
+function renderPairRoleSectionHtml(state, roleId, selectedCharId, pairPrimaryIdx, pairWrongIdx, pairPickTarget, droisoned, overrideMode) {
+  const sug = getPairRoleSuggestions(state, roleId);
+  const spec = NIGHT_ACTION_SPEC[roleId];
+  const allTeamRoles = state.script.charIds.filter((id) => getCharDef(state.script, id)?.team === spec.team);
+  const displayRoles = (droisoned || overrideMode)
+    ? allTeamRoles
+    : allTeamRoles.filter((id) => id in sug.inPlayRoleHolders);
+
   return `
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-      <select id="n-multi-p1">
-        <option value="">-- Player 1 --</option>
-        ${state.seats.map((s) => `<option value="${s.seatIndex}" ${selectedMulti.p1 === String(s.seatIndex) ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
-      </select>
-      <select id="n-multi-p2">
-        <option value="">-- Player 2 (optional) --</option>
-        ${state.seats.map((s) => `<option value="${s.seatIndex}" ${selectedMulti.p2 === String(s.seatIndex) ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
-      </select>
-      <select id="n-multi-c1">
-        <option value="">-- Character 1 --</option>
-        ${(infoRes.roleOptions || []).map((o) => `<option value="${o.value}" ${selectedMulti.char1 === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
-      </select>
-      ${roleId === 'dreamer' ? `
-        <select id="n-multi-c2">
-          <option value="">-- Evil Character --</option>
-          ${(infoRes.roleOptions || []).filter((o) => o.team === 'minion' || o.team === 'demon').map((o) => `<option value="${o.value}" ${selectedMulti.char2 === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+    <div style="margin-bottom:8px;">
+      <label><small class="muted">1. Pick ${spec.team} (${droisoned ? 'Droisoned: any script role' : 'In-Play Detected'}):</small>
+        <select id="pr-role-sel" style="width:100%;margin-top:4px;">
+          <option value="">-- Choose Role --</option>
+          ${roleId === 'librarian' ? `<option value="zero_outsiders" ${selectedCharId === 'zero_outsiders' ? 'selected' : ''}>0 Outsiders in play</option>` : ''}
+          ${(displayRoles.length ? displayRoles : allTeamRoles).map((cid) => `
+            <option value="${cid}" ${selectedCharId === cid ? 'selected' : ''}>
+              ${escapeHtml(getCharDef(state.script, cid)?.name || cid)}${cid in sug.inPlayRoleHolders ? ' ★ (In Play)' : ''}
+            </option>
+          `).join('')}
         </select>
-      ` : ''}
+      </label>
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <button id="pr-mode-primary" class="btn btn-sm ${pairPickTarget === 'primary' ? 'btn-good' : 'btn-ghost'}" style="flex:1;">
+          Target: ${pairPrimaryIdx != null ? escapeHtml(state.seats[pairPrimaryIdx]?.name) : '(Tap Grim)'}
+        </button>
+        <button id="pr-mode-wrong" class="btn btn-sm ${pairPickTarget === 'wrong' ? 'btn-evil' : 'btn-ghost'}" style="flex:1;">
+          Wrong: ${pairWrongIdx != null ? escapeHtml(state.seats[pairWrongIdx]?.name) : '(Tap Grim)'}
+        </button>
+      </div>
+      <div id="pr-grim-box" class="mini-grim-wrap"></div>
     </div>
   `;
 }
 
-function applyNightStepChoice(step, pickedSeatIndices, selectedMulti) {
+function renderFilteredCharPickerHtml(state, spec, selectedCharId, showAllCharPicker, infoRes) {
+  const list = filterCharactersForSpec(state, spec.pickChar, showAllCharPicker);
+  return `
+    <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+      <select id="n-char-pick" style="flex:1;">
+        <option value="">-- Select Character (${spec.pickChar}) --</option>
+        ${list.map((c) => {
+          const optMeta = infoRes?.roleOptions?.find((o) => o.value === c.id);
+          return `<option value="${c.id}" ${selectedCharId === c.id ? 'selected' : ''}>${escapeHtml(optMeta ? optMeta.label : c.name)}</option>`;
+        }).join('')}
+      </select>
+      ${spec.allowAllToggle ? `<button id="n-toggle-all-chars" class="btn btn-sm ${showAllCharPicker ? 'btn-primary' : 'btn-ghost'}">${showAllCharPicker ? 'All Chars' : 'Script'}</button>` : ''}
+    </div>
+  `;
+}
+
+function renderAllInfoOptionsHtml(infoRes, selectedInfoVal, overrideMode, customOverrideText) {
+  if (overrideMode) {
+    return `<input id="n-override-txt" placeholder="ST Override: type any text/value to show..." value="${escapeHtml(customOverrideText)}" style="width:100%;" />`;
+  }
+  if (!infoRes.options || infoRes.options.length === 0) return '';
+  return `
+    <div style="display:flex;flex-wrap:wrap;gap:6px;">
+      ${infoRes.options.map((opt) => {
+        const tierCls = opt.tier === 'blue' ? 'opt-blue' : opt.tier === 'green' ? 'opt-green' : 'opt-grey';
+        const sel = selectedInfoVal === opt.value ? 'opt-selected' : '';
+        return `
+          <button class="night-option-pill ${tierCls} ${sel}" data-info-opt="${escapeHtml(opt.value)}">
+            <strong>${escapeHtml(opt.label)}</strong>
+            ${opt.recommendedReason ? `<small class="text-green">${escapeHtml(opt.recommendedReason)}</small>` : ''}
+          </button>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedInfoVal) {
   const s = store.state;
   const actor = step.seatIndex != null ? s.seats[step.seatIndex] : null;
   const slot = step.slotId;
 
   store.commit((d) => {
+    const curStepIdx = d.nightState.stepIndex;
     const chooser = actor ? d.seats[actor.seatIndex] : null;
     const targets = pickedSeatIndices.map((idx) => d.seats[idx]).filter(Boolean);
 
-    if (chooser) {
+    if (chooser && targets.length > 0 && !NIGHT_ACTION_SPEC[slot]?.reminderOnPick) {
       for (const t of targets) {
         const alerts = onPlayerTargeted(d, chooser, t, { isPlayerChoice: true });
         alerts.forEach((a) => showToast(a));
       }
     }
 
-    if (slot === 'poisoner' && targets[0]) {
+    if (slot === 'alchemist' && selectedCharId && chooser) {
+      chooser.gainedAbilityIds = [selectedCharId];
+      scheduleGainedAbilityStep(d, curStepIdx, selectedCharId, chooser.seatIndex);
+      showToast(`Alchemist gained ${getCharDef(d.script, selectedCharId)?.name} (wake step added if applicable)!`);
+    } else if (slot === 'philosopher' && selectedCharId && chooser && hasAbility(d, chooser, 'philosopher')) {
+      chooser.gainedAbilityIds = [selectedCharId];
+      recomputeAuras(d);
+      scheduleGainedAbilityStep(d, curStepIdx, selectedCharId, chooser.seatIndex);
+      showToast(`Philosopher gained ${getCharDef(d.script, selectedCharId)?.name}!`);
+    } else if (slot === 'organgrinder' && chooser && selectedInfoVal) {
+      chooser.organGrinderDrunkTonight = selectedInfoVal.toLowerCase().includes('drunk');
+    } else if (slot === 'poisoner' && targets[0]) {
       for (const x of d.seats) x.droisonSources = x.droisonSources.filter((src) => src.sourceChar !== 'poisoner');
       if (chooser && hasAbility(d, chooser, 'poisoner')) {
         targets[0].droisonSources.push({ id: `pois_${Date.now()}`, sourceSeatIndex: chooser.seatIndex, sourceChar: 'poisoner', type: 'poison', expires: 'next_night', endsOnSourceLoss: true });
@@ -558,6 +877,75 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedMulti) {
       } else if (chooser) {
         chooser.malfunctionedTonight = true;
       }
+    } else if (slot === 'preacher' && targets[0] && chooser && hasAbility(d, chooser, 'preacher')) {
+      const def = getCharDef(d.script, targets[0].trueCharacterId);
+      if (def?.team === 'minion' && !isUnawareEvil(targets[0])) {
+        targets[0].reminders.push({ uid: `pre_${Date.now()}`, text: 'At A Sermon', sourceChar: 'preacher', expires: 'permanent', color: '#3b82f6' });
+        insertFollowUpSubstep(d, curStepIdx, {
+          type: 'followup',
+          slotId: 'preacher_wake',
+          seatIndex: targets[0].seatIndex,
+          title: `Wake ${targets[0].name} (Preacher Sermon)`,
+          reminderText: `Inform ${targets[0].name} that the Preacher chose them (they have no ability).`,
+          stripRoleForTor: false,
+          nightcardPayload: { title: 'THIS CHARACTER SELECTED YOU', charId: 'preacher', subtitle: 'The Preacher chose you!' }
+        });
+        showToast(`Preacher silenced ${targets[0].name} — follow-up wake added!`);
+      }
+    } else if (slot === 'nightwatchman' && targets[0] && chooser && hasAbility(d, chooser, 'nightwatchman')) {
+      chooser.reminders.push({ uid: `nw_${Date.now()}`, text: 'No Ability', sourceChar: 'nightwatchman', expires: 'permanent', color: '#3b82f6' });
+      insertFollowUpSubstep(d, curStepIdx, {
+        type: 'followup',
+        slotId: 'nw_wake',
+        seatIndex: targets[0].seatIndex,
+        title: `Wake ${targets[0].name} (Nightwatchman)`,
+        reminderText: `Tell ${targets[0].name} that ${chooser.name} is the Nightwatchman.`,
+        nightcardPayload: { title: 'THIS PLAYER IS THE NIGHTWATCHMAN', charId: 'nightwatchman', subtitle: chooser.name }
+      });
+    } else if (slot === 'cerenovus' && targets[0] && selectedCharId && chooser && hasAbility(d, chooser, 'cerenovus')) {
+      for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.sourceChar !== 'cerenovus');
+      targets[0].reminders.push({ uid: `cera_${Date.now()}`, text: 'Mad', sourceChar: 'cerenovus', expires: 'dusk', color: '#ef4444' });
+      const roleName = getCharDef(d.script, selectedCharId)?.name || selectedCharId;
+      insertFollowUpSubstep(d, curStepIdx, {
+        type: 'followup',
+        slotId: 'cera_wake',
+        seatIndex: targets[0].seatIndex,
+        title: `Wake ${targets[0].name} (Cerenovus Mad)`,
+        reminderText: `${targets[0].name} is mad they are ${roleName} tomorrow.`,
+        nightcardPayload: { title: 'YOU ARE MAD THAT YOU ARE', charId: selectedCharId, subtitle: roleName }
+      });
+    } else if (slot === 'harpy' && targets.length === 2 && chooser && hasAbility(d, chooser, 'harpy')) {
+      for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.sourceChar !== 'harpy');
+      targets[0].reminders.push({ uid: `hp1_${Date.now()}`, text: 'Mad', sourceChar: 'harpy', expires: 'dusk', color: '#ef4444' });
+      targets[1].reminders.push({ uid: `hp2_${Date.now()}`, text: '2nd', sourceChar: 'harpy', expires: 'dusk', color: '#ef4444' });
+      insertFollowUpSubstep(d, curStepIdx, {
+        type: 'followup',
+        slotId: 'harpy_wake',
+        seatIndex: targets[0].seatIndex,
+        title: `Wake ${targets[0].name} (Harpy Mad)`,
+        reminderText: `${targets[0].name} is mad that ${targets[1].name} is Evil.`,
+        nightcardPayload: { title: 'THIS CHARACTER SELECTED YOU', charId: 'harpy', subtitle: `Be mad that ${targets[1].name} is EVIL` }
+      });
+    } else if (slot === 'widow' && targets[0] && chooser && hasAbility(d, chooser, 'widow')) {
+      targets[0].droisonSources.push({ id: `wid_${Date.now()}`, sourceSeatIndex: chooser.seatIndex, sourceChar: 'widow', type: 'poison', expires: 'permanent', endsOnSourceLoss: true });
+      targets[0].reminders.push({ uid: `widr_${Date.now()}`, text: 'Poisoned', sourceChar: 'widow', expires: 'permanent', color: '#ef4444' });
+      insertFollowUpSubstep(d, curStepIdx, {
+        type: 'followup',
+        slotId: 'widow_knows',
+        title: 'Wake 1 Good Player (Widow Knows)',
+        reminderText: 'Wake 1 Good player and show them Widow is in play.',
+        nightcardPayload: { title: 'THESE CHARACTERS ARE IN PLAY', charId: 'widow', subtitle: 'Widow' }
+      });
+    } else if (slot === 'knight' || slot === 'noble' || slot === 'steward' || slot === 'bountyhunter' || slot === 'grandmother' || slot === 'balloonist') {
+      const remName = NIGHT_ACTION_SPEC[slot].reminderOnPick;
+      for (const x of d.seats) x.reminders = x.reminders.filter((r) => !(r.sourceChar === slot && r.text === remName));
+      targets.forEach((t) => {
+        t.reminders.push({ uid: `${slot}_${t.seatIndex}_${Date.now()}`, text: remName, sourceChar: slot, expires: 'permanent', color: '#3b82f6' });
+      });
+      if (slot === 'balloonist' && targets[0] && chooser) {
+        chooser.balloonistLastType = getCharDef(d.script, targets[0].trueCharacterId)?.team || null;
+      }
+      showToast(`Placed ${remName} reminder(s)!`);
     } else if (slot === 'pukka' && targets[0] && chooser && hasAbility(d, chooser, 'pukka')) {
       targets[0].droisonSources.push({ id: `pukka_${Date.now()}`, sourceSeatIndex: chooser.seatIndex, sourceChar: 'pukka', type: 'poison', expires: 'permanent', endsOnSourceLoss: true });
       targets[0].reminders.push({ uid: `puk_${Date.now()}`, text: 'Poisoned', sourceChar: 'pukka', expires: 'permanent', color: '#ef4444' });
@@ -572,31 +960,83 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedMulti) {
       for (const x of d.seats) x.reminders = x.reminders.filter((r) => !(r.sourceChar === 'witch' && r.text === 'Cursed'));
       targets[0].reminders.push({ uid: `witch_${Date.now()}`, text: 'Cursed', sourceChar: 'witch', expires: 'next_night', color: '#ef4444' });
     } else if (slot === 'devilsadvocate' && targets[0] && chooser && hasAbility(d, chooser, 'devilsadvocate')) {
+      chooser.lastNightChoice = targets[0].seatIndex;
       targets[0].reminders.push({ uid: `da_${Date.now()}`, text: 'Survives Execution', sourceChar: 'devilsadvocate', expires: 'dusk', color: '#ef4444' });
+    } else if (slot === 'exorcist' && targets[0] && chooser) {
+      chooser.lastNightChoice = targets[0].seatIndex;
+      if (hasAbility(d, chooser, 'exorcist') && isDemonSeat(d, targets[0])) {
+        d.nightState.demonNoKillTonight = true;
+        insertFollowUpSubstep(d, curStepIdx, {
+          type: 'followup',
+          slotId: 'exorcist_wake',
+          seatIndex: targets[0].seatIndex,
+          title: `Exorcist Selected Demon (${targets[0].name})`,
+          reminderText: 'Demon learns Exorcist and does not attack tonight.',
+          nightcardPayload: { title: 'THIS CHARACTER SELECTED YOU', charId: 'exorcist', subtitle: chooser.name }
+        });
+      }
     } else if (slot === 'butler' && targets[0] && chooser) {
       for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.text !== 'Master');
       targets[0].reminders.push({ uid: `but_${Date.now()}`, text: 'Master', sourceChar: 'butler', expires: 'next_night', color: '#3b82f6' });
     } else if (slot === 'acrobat' && targets[0] && chooser) {
       d.nightState.acrobatWatches.push({ acrobatSeatIndex: chooser.seatIndex, targetSeatIndex: targets[0].seatIndex, triggered: isDroisoned(d, targets[0]) || targets[0].trueCharacterId === 'drunk' });
-    } else if (slot === 'pithag' && targets[0] && selectedMulti.char1 && chooser && hasAbility(d, chooser, 'pithag')) {
-      const alreadyInPlay = d.seats.some((x) => x.trueCharacterId === selectedMulti.char1);
-      if (alreadyInPlay && selectedMulti.char1 !== 'villageidiot') {
+    } else if (slot === 'pithag' && targets[0] && selectedCharId && chooser && hasAbility(d, chooser, 'pithag')) {
+      const alreadyInPlay = d.seats.some((x) => x.trueCharacterId === selectedCharId);
+      if (alreadyInPlay && selectedCharId !== 'villageidiot') {
         showToast('Character already in play — Pit-Hag makes no change.');
       } else {
-        const res = applyCharacterChange(d, targets[0], selectedMulti.char1, { sourceChar: 'pithag' });
+        const res = applyCharacterChange(d, targets[0], selectedCharId, { sourceChar: 'pithag' });
         if (!res.ok) showToast(res.error);
         else {
-          showToast(`${targets[0].name} became ${getCharDef(d.script, selectedMulti.char1)?.name}!`);
-          if (getCharDef(d.script, selectedMulti.char1)?.team === 'demon') d.nightState.arbitraryDeathsTonight = true;
+          const newDef = getCharDef(d.script, selectedCharId);
+          showToast(`${targets[0].name} became ${newDef?.name}!`);
+          if (newDef?.team === 'demon') d.nightState.arbitraryDeathsTonight = true;
           if (!res.silentConversion) {
-            showNightcardOverlay([{ title: 'YOU ARE', charId: selectedMulti.char1, alignment: targets[0].alignment, subtitle: `${targets[0].alignment.toUpperCase()} ${getCharDef(d.script, selectedMulti.char1)?.name}` }], { stripRoleForTor: isLoricActive(d, 'tor') });
+            insertFollowUpSubstep(d, curStepIdx, {
+              type: 'followup',
+              slotId: 'pithag_wake',
+              seatIndex: targets[0].seatIndex,
+              title: `Wake ${targets[0].name} (New Role: ${newDef?.name})`,
+              reminderText: `Inform ${targets[0].name} of their new character.`,
+              nightcardPayload: { title: 'YOU ARE', charId: selectedCharId, alignment: targets[0].alignment, subtitle: `${targets[0].alignment.toUpperCase()} ${newDef?.name}`, abilityText: newDef?.ability || '' }
+            });
           }
         }
       }
-    } else if (slot === 'philosopher' && selectedMulti.char1 && chooser && hasAbility(d, chooser, 'philosopher')) {
-      chooser.gainedAbilityIds = [selectedMulti.char1];
-      recomputeAuras(d);
-      showToast(`Philosopher gained ${getCharDef(d.script, selectedMulti.char1)?.name}!`);
+    } else if (slot === 'huntsman' && targets[0] && chooser && hasAbility(d, chooser, 'huntsman')) {
+      chooser.reminders.push({ uid: `hunts_${Date.now()}`, text: 'No Ability', sourceChar: 'huntsman', expires: 'permanent', color: '#3b82f6' });
+      if (targets[0].trueCharacterId === 'damsel') {
+        const replacement = d.script.charIds.find((id) => getCharDef(d.script, id)?.team === 'townsfolk' && !d.seats.some((x) => x.trueCharacterId === id));
+        if (replacement) {
+          applyCharacterChange(d, targets[0], replacement, { sourceChar: 'huntsman' });
+          const rDef = getCharDef(d.script, replacement);
+          insertFollowUpSubstep(d, curStepIdx, {
+            type: 'followup',
+            slotId: 'huntsman_wake',
+            seatIndex: targets[0].seatIndex,
+            title: `Wake ${targets[0].name} (Damsel -> ${rDef?.name})`,
+            reminderText: 'Show Damsel their new Townsfolk character.',
+            nightcardPayload: { title: 'YOU ARE', charId: replacement, alignment: 'good', subtitle: rDef?.name, abilityText: rDef?.ability || '' }
+          });
+        }
+      }
+    } else if (slot === 'snakecharmer' && targets[0] && chooser && hasAbility(d, chooser, 'snakecharmer')) {
+      if (isDemonSeat(d, targets[0])) {
+        const demonId = targets[0].trueCharacterId;
+        applyAlignmentChange(d, chooser, 'evil', { sourceChar: 'snakecharmer' });
+        applyCharacterChange(d, chooser, demonId, { sourceChar: 'snakecharmer' });
+        applyAlignmentChange(d, targets[0], 'good', { sourceChar: 'snakecharmer' });
+        applyCharacterChange(d, targets[0], 'snakecharmer', { sourceChar: 'snakecharmer' });
+        targets[0].droisonSources.push({ id: `sc_${Date.now()}`, sourceSeatIndex: chooser.seatIndex, sourceChar: 'snakecharmer', type: 'poison', expires: 'permanent', endsOnSourceLoss: true });
+        insertFollowUpSubstep(d, curStepIdx, {
+          type: 'followup',
+          slotId: 'sc_wake',
+          seatIndex: targets[0].seatIndex,
+          title: `Wake ${targets[0].name} (Old Demon -> Snake Charmer)`,
+          reminderText: 'Tell old Demon they are now Good Snake Charmer (Poisoned).',
+          nightcardPayload: { title: 'YOU ARE', charId: 'snakecharmer', alignment: 'good', subtitle: 'Good Snake Charmer', abilityText: getCharDef(d.script, 'snakecharmer')?.ability }
+        });
+      }
     } else if (slot === 'assassin' && targets[0] && chooser && hasAbility(d, chooser, 'assassin')) {
       attemptKill(d, targets[0], { cause: 'assassin', sourceSeat: chooser, piercesProtection: true });
       chooser.reminders.push({ uid: `assn_${Date.now()}`, text: 'No Ability', sourceChar: 'assassin', expires: 'permanent', color: '#ef4444' });
@@ -615,7 +1055,14 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedMulti) {
               if (minion) {
                 minion.trueCharacterId = 'imp';
                 minion.perceivedCharacterId = 'imp';
-                showToast(`Imp starpassed to ${minion.name}!`);
+                insertFollowUpSubstep(d, curStepIdx, {
+                  type: 'followup',
+                  slotId: 'imp_pass',
+                  seatIndex: minion.seatIndex,
+                  title: `Wake ${minion.name} (New Imp!)`,
+                  reminderText: 'Imp starpassed — tell Minion they are the new Imp.',
+                  nightcardPayload: { title: 'YOU ARE', charId: 'imp', alignment: 'evil', subtitle: 'Evil Imp', abilityText: getCharDef(d.script, 'imp')?.ability }
+                });
               }
             }
           } else if (slot === 'fanggu' && getCharDef(d.script, t.trueCharacterId)?.team === 'outsider' && !(chooser?.reminders || []).some((r) => r.text === 'Once')) {
@@ -623,7 +1070,14 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedMulti) {
             attemptKill(d, chooser, { cause: 'demon', sourceSeat: chooser });
             applyAlignmentChange(d, t, 'evil', { sourceChar: 'fanggu' });
             applyCharacterChange(d, t, 'fanggu', { sourceChar: 'fanggu' });
-            showToast(`Fang Gu jumped to ${t.name}!`);
+            insertFollowUpSubstep(d, curStepIdx, {
+              type: 'followup',
+              slotId: 'fg_jump',
+              seatIndex: t.seatIndex,
+              title: `Wake ${t.name} (Fang Gu Jump!)`,
+              reminderText: 'Tell Outsider they are now the Evil Fang Gu.',
+              nightcardPayload: { title: 'YOU ARE', charId: 'fanggu', alignment: 'evil', subtitle: 'Evil Fang Gu', abilityText: getCharDef(d.script, 'fanggu')?.ability }
+            });
           } else {
             const k = attemptKill(d, t, { cause: 'demon', sourceSeat: chooser });
             k.events.forEach((ev) => showToast(ev.message));
@@ -729,22 +1183,28 @@ export function showNightcardOverlay(pages = [], { stripRoleForTor = false } = {
     const p = pages[pageIdx] || {};
     const state = store.state;
     const charIds = p.charIds || (p.charId ? [p.charId] : []);
+    const isFinalPage = pageIdx === pages.length - 1;
 
     overlay.innerHTML = `
       <div class="nightcard-pager-dots">
-        ${pages.length > 1 ? `<span>${pageIdx + 1} / ${pages.length}</span>` : '<span></span>'}
+        ${pages.length > 1 ? `<span>Page ${pageIdx + 1} / ${pages.length}</span>` : '<span></span>'}
       </div>
       <div class="nightcard-content">
         ${pages.length > 1 ? `<div class="nightcard-tap-left"></div><div class="nightcard-tap-right"></div>` : ''}
         ${!stripRoleForTor ? `<div class="nightcard-big-text">${escapeHtml(p.title || '')}</div>` : ''}
         ${(!stripRoleForTor && charIds.length > 0) ? `<div class="nightcard-icons-row" id="nc-icons"></div>` : ''}
         ${p.subtitle ? `<div class="nightcard-big-text" style="font-size:clamp(22px,4.5vw,38px);color:#e2e8f0;">${escapeHtml(p.subtitle)}</div>` : ''}
+        ${p.abilityText ? `<div class="nightcard-ability-desc">${escapeHtml(p.abilityText)}</div>` : ''}
         ${p.bodyLines ? `<div style="max-height:56vh;overflow-y:auto;text-align:left;font-size:13px;line-height:1.5;">${p.bodyLines.map((l) => `<div>${escapeHtml(l)}</div>`).join('')}</div>` : ''}
       </div>
-      <div id="nc-slider" class="slide-track">
-        <span>slide to hide</span>
-        <div class="slide-thumb">»</div>
-      </div>
+      ${isFinalPage ? `
+        <div id="nc-slider" class="slide-track">
+          <span>slide to hide</span>
+          <div class="slide-thumb">»</div>
+        </div>
+      ` : `
+        <div class="muted" style="font-size:12px;padding:8px;">Tap right side for next page (${pageIdx + 1}/${pages.length}) →</div>
+      `}
     `;
 
     const iconRow = overlay.querySelector('#nc-icons');
@@ -759,26 +1219,32 @@ export function showNightcardOverlay(pages = [], { stripRoleForTor = false } = {
     }
 
     overlay.querySelector('.nightcard-tap-left')?.addEventListener('click', () => {
-      pageIdx = (pageIdx - 1 + pages.length) % pages.length;
-      renderPage();
+      if (pageIdx > 0) {
+        pageIdx--;
+        renderPage();
+      }
     });
     overlay.querySelector('.nightcard-tap-right')?.addEventListener('click', () => {
-      pageIdx = (pageIdx + 1) % pages.length;
-      renderPage();
+      if (pageIdx < pages.length - 1) {
+        pageIdx++;
+        renderPage();
+      }
     });
 
-    attachSlideHandler(overlay.querySelector('#nc-slider'), () => {
-      overlay.remove();
-      store.setPlayerFacingLocked(false);
-      if (onDone) onDone();
-    });
+    if (isFinalPage) {
+      attachSlideHandler(overlay.querySelector('#nc-slider'), () => {
+        overlay.remove();
+        store.setPlayerFacingLocked(false);
+        if (onDone) onDone();
+      });
+    }
   };
 
   renderPage();
 }
 
 export function generateDailyChecklist(state) {
-  const customKeep = (state.dayState.checklist || []).filter((c) => c.isCustom).map((c) => ({ ...c, done: false }));
+  const customKeep = (state.dayState.checklist || []).filter((c) => c.isCustom && !c.text.startsWith('[Prep ')).map((c) => ({ ...c, done: false }));
   const autoItems = [];
 
   for (const seat of state.seats) {

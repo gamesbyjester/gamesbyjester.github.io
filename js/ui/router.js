@@ -17,7 +17,6 @@ export function getCurrentRoute() {
 
 export function navigate(route, params = {}) {
   currentRoute = route;
-  // Lock TopBar / Undo / Redo on player-facing screens
   const isPlayerScreen = route === 'vbag' || Boolean(params.playerLocked);
   store.setPlayerFacingLocked(isPlayerScreen);
   renderCurrentScreen(params);
@@ -75,9 +74,7 @@ export function updateTopBar() {
 }
 
 export function initRouterShell() {
-  document.getElementById('btn-nav-menu')?.addEventListener('click', () => {
-    navigate('menu');
-  });
+  document.getElementById('btn-nav-menu')?.addEventListener('click', () => navigate('menu'));
   document.getElementById('btn-undo')?.addEventListener('click', () => {
     if (store.undo()) {
       renderCurrentScreen();
@@ -100,7 +97,6 @@ export function initRouterShell() {
   store.subscribe(() => updateTopBar());
 }
 
-// ---------- Toasts & Modals ----------
 export function showToast(msg, duration = 2600) {
   const root = document.getElementById('toast-root');
   if (!root) return;
@@ -111,7 +107,7 @@ export function showToast(msg, duration = 2600) {
   setTimeout(() => el.remove(), duration);
 }
 
-export function openModal({ title, bodyHtml, footerHtml = '', onMount = null }) {
+export function openModal({ title, bodyHtml, footerHtml = '', onMount = null, closeOnBackdrop = true }) {
   const root = document.getElementById('modal-root');
   if (!root) return;
   root.classList.remove('hidden');
@@ -127,7 +123,7 @@ export function openModal({ title, bodyHtml, footerHtml = '', onMount = null }) 
   `;
   root.querySelector('#modal-close-x')?.addEventListener('click', closeModal);
   root.onclick = (e) => {
-    if (e.target === root) closeModal();
+    if (closeOnBackdrop && e.target === root) closeModal();
   };
   if (onMount) onMount(root);
 }
@@ -157,7 +153,6 @@ export function confirmPopup(title, message, onConfirm) {
   });
 }
 
-// ---------- Privacy Anti-Peek Curtain ----------
 export function openPrivacyCurtain() {
   const curtain = document.getElementById('privacy-curtain');
   if (!curtain) return;
@@ -184,7 +179,6 @@ export function closePrivacyCurtain() {
   }
 }
 
-// ---------- Reference Sheet (Script, Jinxes, Night Order, Setup Table) ----------
 export function openReferenceSheetModal() {
   const s = store.state;
   if (!s) return;
@@ -208,6 +202,11 @@ export function openReferenceSheetModal() {
   openModal({
     title: `Reference — ${s.script.name}`,
     bodyHtml: `
+      ${s.mode === 'st' && s.demonBluffs?.length ? `
+        <div class="banner banner-good" style="margin-bottom:8px;">
+          <span><strong>Demon Bluffs:</strong> ${s.demonBluffs.map((id) => escapeHtml(getCharDef(s.script, id)?.name || id)).join(', ')}</span>
+        </div>
+      ` : ''}
       ${bootHtml ? `<h4>Bootlegger Rules</h4>${bootHtml}` : ''}
       <h4>Active Jinxes (${s.script.activeJinxes?.length || 0})</h4>
       ${jinxHtml}

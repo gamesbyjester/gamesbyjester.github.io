@@ -2,9 +2,10 @@ import { getCharDef } from './scriptLoader.js';
 import { registersAsAlive } from './engine.js';
 
 export function generateGrimReveal(state) {
+  const aliveFinalSeats = state.seats.filter((s) => registersAsAlive(s));
   const aliveFinal3Ids = new Set(
     state.seats.filter((s) => !s.isTraveller && registersAsAlive(s)).length <= 4
-      ? state.seats.filter((s) => registersAsAlive(s)).map((s) => s.seatIndex)
+      ? aliveFinalSeats.map((s) => s.seatIndex)
       : []
   );
 
@@ -15,25 +16,19 @@ export function generateGrimReveal(state) {
     }
   }
 
-  const maskNameAndRole = (seat) => {
-    const def = getCharDef(state.script, seat.trueCharacterId);
-    if (!withheldSeats.has(seat.seatIndex)) {
-      if (seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'lunatic') {
-        const pDef = getCharDef(state.script, seat.perceivedCharacterId);
-        return `${seat.name} (who thought they were ${pDef?.name || 'another role'}, actually ${def?.name})`;
-      }
-      return `${seat.name} (${def?.name || '?'})`;
+  const formatSeatRole = (s) => {
+    const def = getCharDef(state.script, s.trueCharacterId);
+    const baseName = def?.name || s.trueCharacterId || 'Unknown';
+    if (s.trueCharacterId === 'drunk' || s.trueCharacterId === 'marionette' || s.trueCharacterId === 'lunatic') {
+      const pDef = getCharDef(state.script, s.perceivedCharacterId);
+      return `${s.alignment.toUpperCase()} ${baseName} (thought they were ${pDef?.name || 'another role'})`;
     }
-    if (seat.bluffs && seat.bluffs.length > 0) {
-      const bluffName = getCharDef(state.script, seat.bluffs[0])?.name || seat.bluffs[0];
-      return `${seat.name} (claiming ${bluffName} — we'll get back to what they really were later!)`;
-    }
-    return `${seat.name} (whose real role we'll reveal at the end!)`;
+    return `${s.alignment.toUpperCase()} ${baseName}`;
   };
 
   const beats = [];
 
-  // 1. Setup & Script Summary
+  // 1. Setup Summary
   beats.push({
     title: `Setup — ${state.script.name}`,
     body: `${state.seats.length} players gathered in Ravenswood Bluff.` +
@@ -42,11 +37,17 @@ export function generateGrimReveal(state) {
       (state.demonBluffs?.length ? ` Demon bluffs were: ${state.demonBluffs.map((id) => getCharDef(state.script, id)?.name || id).join(', ')}.` : '')
   });
 
-  // 2. Chronological Timeline
+  // 2. Chronological Game Beats (Masking Evil & Final 3 until the end, while capturing ALL deaths, resurrections & executions)
+  let lastExecutionEvent = null;
   for (const ev of state.timeline || []) {
+    if (ev.kind === 'execution_death' || ev.kind === 'execution_survived') {
+      lastExecutionEvent = ev;
+    }
     let text = ev.text || '';
     if (ev.seatIndex != null && state.seats[ev.seatIndex] && withheldSeats.has(ev.seatIndex) && ev.maskedText) {
-      text = ev.maskedText;
+      const s = state.seats[ev.seatIndex];
+      const bluffHint = s.bluffs?.length ? ` (claiming ${getCharDef(state.script, s.bluffs[0])?.name || s.bluffs[0]})` : '';
+      text = ev.maskedText + bluffHint;
     }
     beats.push({
       title: ev.phaseLabel || 'Event',
@@ -54,33 +55,37 @@ export function generateGrimReveal(state) {
     });
   }
 
-  // Fallback seat summary if timeline was sparse
-  if ((state.timeline || []).length === 0) {
+  // 3. Complete Death & Resurrection Ledger (every dead/resurrected player + when + character)
+  const deathEntries = state.seats
+    .filter((s) => (s.deathHistory || []).length > 0)
+    .map((s) => `• ${s.name} — ${formatSeatRole(s)}: ${s.deathHistory.join(' → ')}`);
+
+  if (deathEntries.length > 0) {
     beats.push({
-      title: 'Early Roles',
-      body: state.seats
-        .filter((s) => !withheldSeats.has(s.seatIndex))
-        .map((s) => maskNameAndRole(s))
-        .join(' • ') || 'All key players survived to the final climax!'
+      title: 'Deaths & Resurrections Throughout the Game',
+      body: deathEntries.join('\n')
     });
   }
 
-  // 3. Final Reveal Climax (unmask all withheld Evil, Final 3, Drunk, Marionette, Lunatic!)
-  const unmaskLines = state.seats
-    .filter((s) => withheldSeats.has(s.seatIndex) || s.trueCharacterId === 'drunk' || s.trueCharacterId === 'marionette' || s.trueCharacterId === 'lunatic')
-    .map((s) => {
-      const def = getCharDef(state.script, s.trueCharacterId);
-      const extra = s.trueCharacterId === 'drunk' || s.trueCharacterId === 'marionette' || s.trueCharacterId === 'lunatic'
-        ? ` (believed ${getCharDef(state.script, s.perceivedCharacterId)?.name})`
-        : '';
-      return `• ${s.name}: ${s.alignment.toUpperCase()} ${def?.name || s.trueCharacterId}${extra}`;
-    });
+  // 4. Final Living Players & Climax (ending on the final execution if applicable!)
+  const survivorLines = aliveFinalSeats.map((s) => `• ${s.name}: ${formatSeatRole(s)}`);
+  const remainingWithheld = state.seats
+    .filter((s) => withheldSeats.has(s.seatIndex) && !registersAsAlive(s))
+    .map((s) => `• ${s.name} (Dead Evil): ${formatSeatRole(s)}`);
+
+  const finalExecLine = lastExecutionEvent
+    ? `\n\nFinal Execution: ${lastExecutionEvent.text}`
+    : '';
 
   beats.push({
-    title: 'Final Reveal!',
+    title: 'Final Reveal & Survivors!',
     isClimax: true,
-    body: (state.winner ? `${state.winner.team.toUpperCase()} WINS! (${state.winner.reason})\n\n` : '') +
-      unmaskLines.join('\n')
+    body:
+      `Final Living Players (${aliveFinalSeats.length}):\n` +
+      (survivorLines.join('\n') || '• None') +
+      (remainingWithheld.length ? `\n\nEarlier Dead Evil:\n${remainingWithheld.join('\n')}` : '') +
+      finalExecLine +
+      (state.winner ? `\n\n🏆 ${state.winner.team.toUpperCase()} WINS! — ${state.winner.reason}` : '')
   });
 
   return beats;

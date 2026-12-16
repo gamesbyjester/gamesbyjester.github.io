@@ -16,6 +16,100 @@ import {
   getRegistersAliveTotal
 } from './engine.js';
 
+// Per-role UI & choice contract so Night Console shows ONLY relevant inputs
+export const NIGHT_ACTION_SPEC = {
+  // Gained / Character-Pick Roles
+  alchemist: { pickPlayers: 0, pickChar: 'minion', hasInfo: false, gainedAbilityCard: true, choiceCardPrompt: null },
+  philosopher: { pickPlayers: 0, pickChar: 'good', hasInfo: false, gainedAbilityCard: true, choiceCardPrompt: 'Choose a Good character (or skip)' },
+  courtier: { pickPlayers: 0, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: 'Choose a character (or skip)' },
+  ojo: { pickPlayers: 0, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: 'Choose a character to die' },
+  engineer: { pickPlayers: 0, pickChar: 'evil', hasInfo: false, choiceCardPrompt: 'Choose new Minions or Demon (or skip)' },
+  hatter: { pickPlayers: 0, pickChar: 'evil', hasInfo: false, choiceCardPrompt: 'Choose new Minion/Demon characters' },
+
+  // Pair + Role Deduction Roles
+  washerwoman: { mode: 'pair_role', team: 'townsfolk', remPrimary: 'Townsfolk', remWrong: 'Wrong', hasInfo: true },
+  librarian: { mode: 'pair_role', team: 'outsider', remPrimary: 'Outsider', remWrong: 'Wrong', hasInfo: true },
+  investigator: { mode: 'pair_role', team: 'minion', remPrimary: 'Minion', remWrong: 'Wrong', hasInfo: true },
+
+  // Pure Numeric / YesNo / Direction Info (No player pick)
+  chef: { pickPlayers: 0, hasInfo: true },
+  empath: { pickPlayers: 0, hasInfo: true },
+  clockmaker: { pickPlayers: 0, hasInfo: true },
+  oracle: { pickPlayers: 0, hasInfo: true },
+  mathematician: { pickPlayers: 0, hasInfo: true },
+  juggler: { pickPlayers: 0, hasInfo: true },
+  flowergirl: { pickPlayers: 0, hasInfo: true },
+  towncrier: { pickPlayers: 0, hasInfo: true },
+  shugenja: { pickPlayers: 0, hasInfo: true },
+  general: { pickPlayers: 0, hasInfo: true },
+  undertaker: { pickPlayers: 0, hasInfo: true, pickChar: 'all_script' },
+
+  // Direct ST Seat Picks (Reminder auto-applied + optional info card)
+  noble: { pickPlayers: 3, hasInfo: false, reminderOnPick: 'Know', hintRole: 'noble' },
+  knight: { pickPlayers: 2, hasInfo: false, useHints: true, reminderOnPick: 'Know' },
+  steward: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Know' },
+  bountyhunter: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Known' },
+  grandmother: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Grandchild', showsTargetRole: true },
+  balloonist: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Seen' },
+  highpriestess: { pickPlayers: 1, hasInfo: false },
+  king: { pickPlayers: 1, hasInfo: false, aliveOnly: true, showsTargetRole: true },
+
+  // Player Choice -> Info
+  fortuneteller: { pickPlayers: 2, hasInfo: true, choiceCardPrompt: 'Choose 2 players' },
+  chambermaid: { pickPlayers: 2, aliveOnly: true, excludeSelf: true, hasInfo: true, choiceCardPrompt: 'Pick 2 alive players (not yourself)' },
+  seamstress: { pickPlayers: 2, excludeSelf: true, hasInfo: true, choiceCardPrompt: 'Choose 2 players (not yourself)' },
+  villageidiot: { pickPlayers: 1, hasInfo: true, choiceCardPrompt: 'Choose a player' },
+  dreamer: { pickPlayers: 1, excludeSelf: true, excludeTravellers: true, hasInfo: true, pickChar: 'all_script', choiceCardPrompt: 'Choose a player' },
+
+  // Player Choice + Character
+  pithag: { pickPlayers: 1, pickChar: 'all_script', hasInfo: false, allowAllToggle: true, choiceCardPrompt: 'Choose a player and a character' },
+  cerenovus: { pickPlayers: 1, pickChar: 'cerenovus_list', hasInfo: false, choiceCardPrompt: 'Choose a player and a Good character' },
+  gambler: { pickPlayers: 1, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: 'Choose a player and guess their character' },
+  summoner: { pickPlayers: 1, pickChar: 'demon', hasInfo: false, choiceCardPrompt: 'Choose a player and a Demon' },
+
+  // Choice-Only (Mini-Grim ONLY, no character dropdowns!)
+  poisoner: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to poison' },
+  monk: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player to protect (not yourself)' },
+  innkeeper: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Choose 2 players to protect' },
+  witch: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to curse' },
+  devilsadvocate: { pickPlayers: 1, aliveOnly: true, excludeLastNight: true, hasInfo: false, choiceCardPrompt: 'Choose an alive player' },
+  butler: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose your Master (not yourself)' },
+  exorcist: { pickPlayers: 1, excludeLastNight: true, hasInfo: false, choiceCardPrompt: 'Choose a player (different to last night)' },
+  acrobat: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player' },
+  preacher: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player' },
+  nightwatchman: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player (or skip)' },
+  snakecharmer: { pickPlayers: 1, aliveOnly: true, hasInfo: false, choiceCardPrompt: 'Choose an alive player' },
+  lycanthrope: { pickPlayers: 1, aliveOnly: true, useHints: true, hasInfo: false, choiceCardPrompt: 'Choose an alive player' },
+  huntsman: { pickPlayers: 1, aliveOnly: true, hasInfo: false, choiceCardPrompt: 'Choose a living player (or skip)' },
+  professor: { pickPlayers: 1, deadOnly: true, hasInfo: false, choiceCardPrompt: 'Choose a dead player (or skip)' },
+  assassin: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to assassinate (or skip)' },
+  godfather: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  harpy: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Choose 2 players' },
+  fearmonger: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player' },
+  ogre: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player (not yourself)' },
+  organgrinder: { pickPlayers: 0, booleanChoice: ['Sober', 'Drunk until dusk'], hasInfo: false, choiceCardPrompt: 'Choose: Sober or Drunk until dusk?' },
+  imp: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  zombuul: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  pukka: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to poison' },
+  shabaloth: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Choose 2 players to die' },
+  po: { pickPlayers: 3, minPicks: 0, hasInfo: false, choiceCardPrompt: 'Choose 1 player (or none to charge / 3 if charged)' },
+  fanggu: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  nodashii: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  vortox: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  lordoftyphon: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  vigormortis: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  kazali: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  lleech: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose your Host / a player to die' },
+  alhadikhia: { pickPlayers: 3, hasInfo: false, choiceCardPrompt: 'Choose 3 players (or skip)' },
+  barber: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Demon: choose 2 players to swap characters' },
+  bureaucrat: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player (not yourself)' },
+  thief: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player (not yourself)' },
+  bonecollector: { pickPlayers: 1, deadOnly: true, hasInfo: false, choiceCardPrompt: 'Choose a dead player (or skip)' },
+  harlot: { pickPlayers: 1, aliveOnly: true, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose an alive player' },
+  barista: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: null },
+  cacklejack: { pickPlayers: 1, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: null }
+};
+
 export function getSlotHolders(state, slotId) {
   const holders = [];
   for (const seat of state.seats) {
@@ -43,7 +137,7 @@ export function getSlotHolders(state, slotId) {
 
 export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
   const ns = state.nightState;
-  if (slotId === 'poppygrower') return true;
+  if (slotId === 'poppygrower' || slotId === 'tinker') return true;
   if (!isFirstNight) {
     if (slotId === 'undertaker' && (ns.executedAndDiedToday || []).length === 0) return true;
     if (slotId === 'godfather' && !ns.outsiderDiedToday) return true;
@@ -81,7 +175,6 @@ export function buildNightQueue(state) {
   const queue = [];
   const wraithActive = state.seats.some((s) => s.trueCharacterId === 'wraith' && isActuallyAlive(s) && hasAbility(state, s));
 
-  // Dynamically insert any active Fabled, Loric, or out-of-script ("All Characters") roles into night order
   const dynamicExtraIds = new Set([...(state.fabledIds || []), ...(state.loricIds || [])]);
   for (const s of state.seats) {
     if (s.trueCharacterId && s.trueCharacterId !== 'unknown') dynamicExtraIds.add(s.trueCharacterId);
@@ -133,6 +226,24 @@ export function buildNightQueue(state) {
       continue;
     }
     if (slotId === 'dawn') {
+      // Day-info prep steps for alive active Savant / Fisherman / non-night Amnesiac (incl. Drunk simulating!)
+      for (const seat of state.seats) {
+        if (!isActuallyAlive(seat)) continue;
+        const perceivedOrTrue = (seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette')
+          ? seat.perceivedCharacterId
+          : seat.trueCharacterId;
+        if (['savant', 'fisherman'].includes(perceivedOrTrue) || (perceivedOrTrue === 'amnesiac' && state.customNightConfig?.amnesiac?.wakeMode === 'never')) {
+          const def = getCharDef(state.script, perceivedOrTrue);
+          queue.push({
+            type: 'st_prep',
+            slotId: perceivedOrTrue,
+            seatIndex: seat.seatIndex,
+            title: `Prep Day Info — ${def?.name} (${seat.name})`,
+            reminderText: `Write ${def?.name}'s statements/advice ahead of Day ${state.dayNumber + 1}.`
+          });
+        }
+      }
+
       if (!isFirst && state.nightState.poppyGrowerDiedPendingEvilInfo && !atheistOn && !torOn && (!isTeensy || toymakerOn)) {
         queue.push({ type: 'minioninfo', slotId: 'minioninfo', title: 'Poppy Grower Died — Minion Info', reminderText: 'Minions (excluding Marionette) wake to learn each other & Demon.', wraithAlert: wraithActive });
         queue.push({ type: 'demoninfo', slotId: 'demoninfo', title: 'Poppy Grower Died — Demon Info', reminderText: 'Demon wakes to learn Minions.', wraithAlert: wraithActive });
@@ -159,6 +270,9 @@ export function buildNightQueue(state) {
     if (def.team === 'fabled' && !isFabledActive(state, slotId)) continue;
     if (def.team === 'loric' && !isLoricActive(state, slotId)) continue;
     if (def.team === 'fabled' || def.team === 'loric') {
+      if (slotId === 'stormcatcher' && isFirst && !state.specialState?.stormcaughtCharId) {
+        queue.push({ type: 'setup_reminder', slotId: 'stormcatcher', reminderText: 'Pick the Stormcaught Good character before waking evil players.' });
+      }
       const rTxt = isFirst ? def.firstNightReminder : def.otherNightReminder;
       if (rTxt) queue.push({ type: 'fabled', slotId, title: def.name, reminderText: rTxt });
       continue;
@@ -168,6 +282,7 @@ export function buildNightQueue(state) {
     const activeHolders = holders.filter(({ seat, isSimulated }) => {
       if (isUnawareEvil(seat) && !isSimulated) return false;
       if (slotId === 'poppygrower' || slotId === 'scarletwoman') return false;
+      if (slotId === 'tinker') return !isFirst && isActuallyAlive(seat);
       if (slotId === 'godfather') {
         return (isFirst || Boolean(state.nightState.outsiderDiedToday)) && (isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability'));
       }
@@ -215,7 +330,53 @@ export function buildNightQueue(state) {
       continue;
     }
 
+    // Inject Setup Reminder step right before character wakes if missing!
+    if (slotId === 'fortuneteller' && !state.seats.some((x) => (x.reminders || []).some((r) => r.text === 'Red Herring'))) {
+      queue.push({
+        type: 'setup_reminder',
+        slotId: 'fortuneteller',
+        reminderText: 'Red Herring',
+        title: 'Place Fortune Teller "Red Herring" Reminder',
+        description: 'Tap 1 Good player on the Grimoire to register as a Demon to the Fortune Teller.'
+      });
+    } else if (slotId === 'lycanthrope' && !state.seats.some((x) => (x.reminders || []).some((r) => r.text === 'Faux Paw'))) {
+      queue.push({
+        type: 'setup_reminder',
+        slotId: 'lycanthrope',
+        reminderText: 'Faux Paw',
+        title: 'Place Lycanthrope "Faux Paw" Reminder',
+        description: 'Tap 1 Good player on the Grimoire to register as Evil.'
+      });
+    } else if (slotId === 'eviltwin' && !state.seats.some((x) => (x.reminders || []).some((r) => r.text === 'Twin'))) {
+      queue.push({
+        type: 'setup_reminder',
+        slotId: 'eviltwin',
+        reminderText: 'Twin',
+        title: 'Place Evil Twin "Twin" Reminder',
+        description: 'Tap 1 Good player to be the Good Twin.'
+      });
+    } else if (slotId === 'villageidiot' && activeHolders.length > 1 && !state.seats.some((x) => (x.reminders || []).some((r) => r.text === 'Drunk' && r.sourceChar === 'villageidiot'))) {
+      queue.push({
+        type: 'setup_reminder',
+        slotId: 'villageidiot',
+        reminderText: 'Drunk',
+        title: 'Mark 1 Village Idiot as "Drunk"',
+        description: 'Multiple Village Idiots in play: tap 1 to be the Drunk Village Idiot.'
+      });
+    }
+
     for (const { seat, isSimulated } of activeHolders) {
+      if (slotId === 'tinker') {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'tinker',
+          seatIndex: seat.seatIndex,
+          title: `Storyteller Decision — Tinker (${seat.name})`,
+          reminderText: `The Tinker does not wake. Decide whether ${seat.name} dies tonight.`
+        });
+        continue;
+      }
+
       const cNote = state.customNightConfig?.[slotId]?.notes || '';
       const rText = (isFirst ? def.firstNightReminder : def.otherNightReminder) || cNote || def.ability;
       const isEvil = seat.alignment === 'evil';
@@ -242,6 +403,85 @@ export function buildNightQueue(state) {
   return queue;
 }
 
+export function insertFollowUpSubstep(state, afterIndex, substep) {
+  state.nightState.queue.splice(afterIndex + 1, 0, substep);
+}
+
+export function scheduleGainedAbilityStep(state, afterIndex, roleId, seatIndex) {
+  const isFirst = state.nightNumber === 1;
+  const def = getCharDef(state.script, roleId);
+  if (!def) return;
+  const rText = isFirst ? def.firstNightReminder : def.otherNightReminder;
+  if (!rText) return;
+
+  const seat = state.seats[seatIndex];
+  const step = {
+    type: 'wake',
+    slotId: roleId,
+    seatIndex,
+    isSimulated: false,
+    title: `Wake the ${def.name} (${seat.name})`,
+    reminderText: rText,
+    wraithAlert: false
+  };
+
+  const curSlotId = state.nightState.queue[afterIndex]?.slotId;
+  const curW = getCanonicalWeight(curSlotId, isFirst) ?? 50;
+  const newW = getCanonicalWeight(roleId, isFirst);
+
+  // If slot already passed tonight -> insert immediately next; if later -> splice into proper position (replacing pad if present)
+  if (newW === null || newW <= curW) {
+    state.nightState.queue.splice(afterIndex + 1, 0, step);
+  } else {
+    const existingPadIdx = state.nightState.queue.findIndex((q, idx) => idx > afterIndex && q.slotId === roleId && q.type === 'pad');
+    if (existingPadIdx >= 0) {
+      state.nightState.queue[existingPadIdx] = step;
+    } else {
+      let ins = state.nightState.queue.length - 1;
+      for (let i = afterIndex + 1; i < state.nightState.queue.length; i++) {
+        const iw = getCanonicalWeight(state.nightState.queue[i].slotId, isFirst);
+        if (iw !== null && iw > newW) {
+          ins = i;
+          break;
+        }
+      }
+      state.nightState.queue.splice(ins, 0, step);
+    }
+  }
+}
+
+// Washerwoman / Librarian / Investigator smart Pair + Role auto-fill helper
+export function getPairRoleSuggestions(state, roleId) {
+  const spec = NIGHT_ACTION_SPEC[roleId];
+  const team = spec.team;
+  const remPrimary = spec.remPrimary;
+  const remWrong = spec.remWrong;
+
+  // Check if reminders were already placed on the Grim
+  const prePrimarySeat = state.seats.find((s) => (s.reminders || []).some((r) => r.text === remPrimary && r.sourceChar === roleId));
+  const preWrongSeat = state.seats.find((s) => (s.reminders || []).some((r) => r.text === remWrong && r.sourceChar === roleId));
+
+  // Find characters of `team` currently in play (including Hermit for Outsiders, or Spy/Recluse misregistrations)
+  const inPlayRoleHolders = {};
+  for (const cid of state.script.charIds) {
+    const def = getCharDef(state.script, cid);
+    if (def?.team !== team) continue;
+    const holders = state.seats.filter((s) =>
+      s.trueCharacterId === cid ||
+      (roleId === 'librarian' && s.trueCharacterId === 'hermit') ||
+      getPossibleRegistrations(state, s).misregisteredTeams.has(team)
+    ).map((s) => s.seatIndex);
+    if (holders.length > 0) inPlayRoleHolders[cid] = holders;
+  }
+
+  return {
+    prePrimarySeatIndex: prePrimarySeat?.seatIndex ?? null,
+    preWrongSeatIndex: preWrongSeat?.seatIndex ?? null,
+    inPlayRoleHolders
+  };
+}
+
+// Always returns ALL conceivable options (auto-selecting Blue true or Green recommended, keeping wrong options grey & clickable!)
 export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   const trueDef = getCharDef(state.script, seat.trueCharacterId);
   const isTrueTownsfolk = trueDef?.team === 'townsfolk';
@@ -263,19 +503,32 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     }
   }
 
+  const pickRecommended = (options) => {
+    const blue = options.find((o) => o.isTrue && !o.forbidden);
+    if (blue) return blue.value;
+    const green = options.find((o) => !o.forbidden && o.recommendedReason);
+    if (green) return green.value;
+    const anyAllowed = options.find((o) => !o.forbidden);
+    return anyAllowed ? anyAllowed.value : options[0]?.value ?? null;
+  };
+
   const makeNumericResult = (trueVals, minV, maxV) => {
     const trueSet = new Set(trueVals);
     const options = [];
     for (let v = minV; v <= maxV; v++) {
       const isTrue = trueSet.has(v);
-      if (!unrestricted && !isTrue) continue;
-      if (vortoxMustBeFalse && isTrue) {
-        options.push({ value: String(v), label: `${v} (TRUE — Forbidden by Vortox)`, isTrue: true, forbidden: true });
-      } else {
-        options.push({ value: String(v), label: `${v}`, isTrue, recommendedReason: !isTrue && unrestricted ? 'False option' : null });
-      }
+      const forbidden = vortoxMustBeFalse && isTrue;
+      const tier = isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey');
+      options.push({
+        value: String(v),
+        label: forbidden ? `${v} (TRUE — Forbidden by Vortox)` : `${v}`,
+        isTrue,
+        forbidden,
+        tier,
+        recommendedReason: !isTrue && unrestricted ? 'Recommended false option' : null
+      });
     }
-    return { kind: 'number', options, vortoxMustBeFalse, droisoned, allowOverride: true };
+    return { kind: 'number', options, recommendedValue: pickRecommended(options), vortoxMustBeFalse, droisoned, allowOverride: true };
   };
 
   if (roleId === 'chef') return makeNumericResult(computeChefPairs(state), 0, Math.max(1, state.seats.length - 1));
@@ -328,6 +581,29 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   }
 
   if (['flowergirl', 'towncrier', 'fortuneteller', 'seamstress', 'villageidiot'].includes(roleId)) {
+    if (roleId === 'villageidiot') {
+      let trueSet = new Set(['Good', 'Evil']);
+      if (pickedSeats.length === 1) {
+        const regs = getPossibleRegistrations(state, pickedSeats[0]);
+        trueSet = new Set();
+        if (regs.alignments.has('good')) trueSet.add('Good');
+        if (regs.alignments.has('evil')) trueSet.add('Evil');
+      }
+      const opts = ['Good', 'Evil'].map((v) => {
+        const isTrue = trueSet.has(v);
+        const forbidden = vortoxMustBeFalse && isTrue;
+        return {
+          value: v,
+          label: forbidden ? `${v} (TRUE — Forbidden by Vortox)` : v,
+          isTrue,
+          forbidden,
+          tier: isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey'),
+          recommendedReason: !isTrue && unrestricted ? 'Recommended false option' : null
+        };
+      });
+      return { kind: 'alignment', options: opts, recommendedValue: pickRecommended(opts), vortoxMustBeFalse, droisoned, allowOverride: true };
+    }
+
     let trueSet = new Set(['Yes', 'No']);
     if (roleId === 'fortuneteller' && pickedSeats.length === 2) {
       trueSet = computeFortuneTellerTruth(state, pickedSeats);
@@ -339,52 +615,45 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     } else if (roleId === 'towncrier') {
       const nommed = state.dayState.nominationsToday.some((n) => n.minionNominated);
       trueSet = new Set([nommed ? 'Yes' : 'No']);
-    } else if (roleId === 'villageidiot' && pickedSeats.length === 1) {
-      const regs = getPossibleRegistrations(state, pickedSeats[0]);
-      trueSet = new Set();
-      if (regs.alignments.has('good')) trueSet.add('Good');
-      if (regs.alignments.has('evil')) trueSet.add('Evil');
-      const opts = ['Good', 'Evil'].map((v) => ({
-        value: v,
-        label: vortoxMustBeFalse && trueSet.has(v) ? `${v} (TRUE — Forbidden by Vortox)` : v,
-        isTrue: trueSet.has(v),
-        forbidden: vortoxMustBeFalse && trueSet.has(v)
-      }));
-      return { kind: 'alignment', options: unrestricted ? opts : opts.filter((o) => o.isTrue), vortoxMustBeFalse, droisoned, allowOverride: true };
     }
-
-    const options = ['Yes', 'No'].map((v) => ({
-      value: v,
-      label: vortoxMustBeFalse && trueSet.has(v) ? `${v} (TRUE — Forbidden by Vortox)` : v,
-      isTrue: trueSet.has(v),
-      forbidden: vortoxMustBeFalse && trueSet.has(v)
-    }));
-    return { kind: 'yesno', options: unrestricted ? options : options.filter((o) => o.isTrue), vortoxMustBeFalse, droisoned, allowOverride: true };
+    const options = ['Yes', 'No'].map((v) => {
+      const isTrue = trueSet.has(v);
+      const forbidden = vortoxMustBeFalse && isTrue;
+      return {
+        value: v,
+        label: forbidden ? `${v} (TRUE — Forbidden by Vortox)` : v,
+        isTrue,
+        forbidden,
+        tier: isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey'),
+        recommendedReason: !isTrue && unrestricted ? 'Recommended false option' : null
+      };
+    });
+    return { kind: 'yesno', options, recommendedValue: pickRecommended(options), vortoxMustBeFalse, droisoned, allowOverride: true };
   }
 
   if (roleId === 'shugenja') {
     const dirs = computeShugenjaDirections(state, seat);
-    const options = ['Clockwise', 'Anti-Clockwise'].map((d) => ({
-      value: d,
-      label: vortoxMustBeFalse && dirs.has(d) ? `${d} (TRUE — Forbidden by Vortox)` : d,
-      isTrue: dirs.has(d),
-      forbidden: vortoxMustBeFalse && dirs.has(d)
-    }));
-    return { kind: 'direction', options: unrestricted ? options : options.filter((o) => o.isTrue), vortoxMustBeFalse, droisoned, allowOverride: true };
+    const options = ['Clockwise', 'Anti-Clockwise'].map((d) => {
+      const isTrue = dirs.has(d);
+      const forbidden = vortoxMustBeFalse && isTrue;
+      return {
+        value: d,
+        label: forbidden ? `${d} (TRUE — Forbidden by Vortox)` : d,
+        isTrue,
+        forbidden,
+        tier: isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey')
+      };
+    });
+    return { kind: 'direction', options, recommendedValue: pickRecommended(options), vortoxMustBeFalse, droisoned, allowOverride: true };
   }
 
   if (roleId === 'general') {
-    return {
-      kind: 'general',
-      options: [
-        { value: 'Good', label: 'Good is winning (Thumbs Up)', isTrue: false },
-        { value: 'Evil', label: 'Evil is winning (Thumbs Down)', isTrue: false },
-        { value: 'Neither', label: 'Neither / Even (Thumb Sideways)', isTrue: false }
-      ],
-      vortoxMustBeFalse,
-      droisoned,
-      allowOverride: true
-    };
+    const opts = [
+      { value: 'Good', label: 'Good is winning (Thumbs Up)', isTrue: false, tier: 'blue' },
+      { value: 'Evil', label: 'Evil is winning (Thumbs Down)', isTrue: false, tier: 'grey' },
+      { value: 'Neither', label: 'Neither / Even (Thumb Sideways)', isTrue: false, tier: 'grey' }
+    ];
+    return { kind: 'general', options: opts, recommendedValue: 'Good', vortoxMustBeFalse, droisoned, allowOverride: true };
   }
 
   const validRoleTeams = roleId === 'washerwoman'
@@ -402,6 +671,10 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     for (const s of state.seats) validSeatHints[s.seatIndex] = getPossibleRegistrations(state, s).alignments.has('evil');
   } else if (roleId === 'knight') {
     for (const s of state.seats) validSeatHints[s.seatIndex] = !getPossibleRegistrations(state, s).teams.has('demon');
+  } else if (roleId === 'grandmother') {
+    for (const s of state.seats) validSeatHints[s.seatIndex] = getPossibleRegistrations(state, s).alignments.has('good');
+  } else if (roleId === 'lycanthrope') {
+    for (const s of state.seats) validSeatHints[s.seatIndex] = registersAsAlive(s) && getPossibleRegistrations(state, s).alignments.has('good');
   } else if (roleId === 'balloonist') {
     for (const s of state.seats) {
       const t = getCharDef(state.script, s.trueCharacterId)?.team;
@@ -442,15 +715,13 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
 
   if (roleId === 'librarian') {
     const zeroOutsiders = !state.seats.some((s) => getPossibleRegistrations(state, s).teams.has('outsider'));
-    if (unrestricted || zeroOutsiders) {
-      scriptRoleOptions.unshift({
-        value: 'zero_outsiders',
-        label: zeroOutsiders && vortoxMustBeFalse ? '0 Outsiders (TRUE — Forbidden by Vortox)' : '0 Outsiders',
-        team: 'outsider',
-        isTrue: zeroOutsiders,
-        forbidden: zeroOutsiders && vortoxMustBeFalse
-      });
-    }
+    scriptRoleOptions.unshift({
+      value: 'zero_outsiders',
+      label: zeroOutsiders && vortoxMustBeFalse ? '0 Outsiders (TRUE — Forbidden by Vortox)' : '0 Outsiders',
+      team: 'outsider',
+      isTrue: zeroOutsiders,
+      forbidden: zeroOutsiders && vortoxMustBeFalse
+    });
   }
 
   return {

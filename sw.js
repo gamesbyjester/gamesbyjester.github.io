@@ -1,4 +1,4 @@
-const CACHE_NAME = 'botc-grim-v2';
+const CACHE_NAME = 'botc-grim-v3';
 const ICON_CACHE = 'botc-icons-v1';
 
 const APP_SHELL = [

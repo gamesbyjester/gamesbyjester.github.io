@@ -190,14 +190,15 @@
   flex-direction: column;
   gap: 2px;
 }
-.night-option-pill.opt-blue { border-color: var(--good); background: rgba(59, 130, 246, 0.2); }
-.night-option-pill.opt-green { border-color: var(--green); background: rgba(34, 197, 94, 0.2); }
-.night-option-pill.opt-selected { box-shadow: 0 0 0 2px #fff; }
+.night-option-pill.opt-blue { border-color: var(--good); background: rgba(59, 130, 246, 0.24); }
+.night-option-pill.opt-green { border-color: var(--green); background: rgba(34, 197, 94, 0.24); }
+.night-option-pill.opt-grey { opacity: 0.56; color: var(--text-muted); }
+.night-option-pill.opt-selected { box-shadow: 0 0 0 2px #fff; opacity: 1; }
 
 .mini-grim-wrap {
   position: relative;
-  width: 310px;
-  height: 220px;
+  width: 320px;
+  height: 225px;
   margin: 4px auto;
   border: 1px dashed #242b3d;
   border-radius: 50%;
@@ -214,8 +215,13 @@
   font-weight: 700;
   white-space: nowrap;
 }
-.mini-seat.selected { background: #6d28d9; border-color: #fff; }
-.mini-seat.disabled { opacity: 0.3; pointer-events: none; }
+.mini-seat.hint-good { border-color: var(--green); box-shadow: 0 0 8px rgba(34, 197, 94, 0.45); }
+.mini-seat.hint-blue { border-color: var(--good); box-shadow: 0 0 8px rgba(59, 130, 246, 0.45); }
+.mini-seat.hint-dim { opacity: 0.36; }
+.mini-seat.selected { background: #6d28d9; border-color: #fff; opacity: 1; }
+.mini-seat.selected-alt { background: #1d4ed8; border-color: #fff; opacity: 1; }
+.mini-seat.selected-wrong { background: #b91c1c; border-color: #fff; opacity: 1; }
+.mini-seat.disabled { opacity: 0.28; pointer-events: none; }
 .mini-seat.dead { text-decoration: line-through; opacity: 0.65; }
 
 /* Full-screen Player Nightcard */
@@ -247,7 +253,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
   position: relative;
 }
 
@@ -267,6 +273,16 @@
   letter-spacing: 0.4px;
 }
 
+.nightcard-ability-desc {
+  max-width: 540px;
+  font-size: 14px;
+  color: #cbd5e1;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 8px 14px;
+}
+
 .nightcard-icons-row {
   display: flex;
   flex-wrap: wrap;
@@ -275,7 +291,6 @@
 }
 .nightcard-icons-row img { width: 88px; height: 88px; }
 
-/* Barely visible bottom Slide-to-Hide track */
 .slide-track {
   position: relative;
   width: min(320px, 78vw);
@@ -307,7 +322,7 @@
   color: rgba(255, 255, 255, 0.7);
 }
 
-/* Day Timers & Swipe Voting */
+/* Day Timers & Full-Viewport Swipe Voting */
 .day-layout {
   width: 100%;
   height: 100%;
@@ -330,12 +345,14 @@
 
 .swipe-vote-stage {
   height: 100%;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
   padding: 12px 20px;
   background: radial-gradient(circle, #182036 0%, #070a12 80%);
+  touch-action: none;
 }
 
 .swipe-card {
@@ -350,7 +367,7 @@
   justify-content: center;
   gap: 8px;
   padding: 14px;
-  touch-action: none;
+  pointer-events: auto;
   transition: transform 0.15s ease, border-color 0.15s ease;
 }
 
@@ -373,7 +390,6 @@
   background: rgba(250, 204, 21, 0.08);
 }
 
-/* Reminder Categorized Icon Picker */
 .icon-picker-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(50px, 1fr));

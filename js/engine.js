@@ -1,6 +1,19 @@
 import { getCharDef } from './scriptLoader.js';
 import { jinxPairKey } from './data/jinxes.js';
 
+export function logTimeline(state, entry) {
+  if (!state) return;
+  state.timeline = state.timeline || [];
+  state.timeline.push({
+    phaseLabel: entry.phaseLabel || (state.phase === 'night' ? `Night ${state.nightNumber}` : `Day ${state.dayNumber}`),
+    seatIndex: entry.seatIndex ?? null,
+    kind: entry.kind || 'event',
+    text: entry.text || '',
+    maskedText: entry.maskedText || null,
+    meta: entry.meta || {}
+  });
+}
+
 export function isActuallyAlive(seat) {
   return Boolean(seat && !seat.isDead);
 }
@@ -254,7 +267,6 @@ export function getAliveNeighbors(state, seatIndex) {
   return [cw, ccw];
 }
 
-// ---------- Misregistration Resolver ----------
 export function getPossibleRegistrations(state, seat, context = 'general') {
   if (!seat || !seat.trueCharacterId || seat.trueCharacterId === 'unknown') {
     return {
@@ -346,6 +358,12 @@ export function applyAlignmentChange(state, seat, newAlign, { sourceChar = null,
 
   seat.alignment = newAlign;
   seat.characterHistory.push(`Turned ${newAlign.toUpperCase()} (${sourceChar || 'ST'}) on Night ${state.nightNumber}/Day ${state.dayNumber}`);
+  logTimeline(state, {
+    seatIndex: seat.seatIndex,
+    kind: 'alignment',
+    text: `${seat.name} turned ${newAlign.toUpperCase()} (${sourceChar || 'ST'}).`,
+    maskedText: `${seat.name} had an alignment shift (we'll return to them later).`
+  });
   return { changed: true };
 }
 
@@ -375,6 +393,13 @@ export function applyCharacterChange(state, seat, newCharId, { sourceChar = 'ST'
   }
 
   seat.characterHistory.push(`Changed ${oldId || 'none'} -> ${newCharId} (${sourceChar})`);
+  logTimeline(state, {
+    seatIndex: seat.seatIndex,
+    kind: 'swap',
+    text: `${seat.name} became ${newDef.name} (${sourceChar}).`,
+    maskedText: `${seat.name} changed role via ${sourceChar} (we'll reveal who later).`,
+    meta: { charId: newCharId }
+  });
   recomputeAuras(state);
 
   return {
@@ -451,6 +476,12 @@ export function resolveAlHadikhiaNight(state, alHadSeat, choices) {
         t.isDead = false;
         t.registersAsDead = false;
         t.deathHistory.push(`Resurrected by Al-Hadikhia Night ${state.nightNumber}`);
+        logTimeline(state, {
+          seatIndex: t.seatIndex,
+          kind: 'resurrection',
+          text: `${t.name} (${getCharDef(state.script, t.trueCharacterId)?.name || 'Unknown'}) came back to life via Al-Hadikhia!`,
+          maskedText: `${t.name} came back to life via Al-Hadikhia!`
+        });
         events.push({ type: 'RESURRECTED', message: `${t.name} chose LIVE and came back to life!` });
       }
     } else {
@@ -483,6 +514,11 @@ export function resolveSlayerShot(state, slayerSeat, targetSeat) {
     const k = attemptKill(state, targetSeat, { cause: 'slayer', sourceSeat: slayerSeat });
     return { hit: true, died: k.died, events: k.events };
   }
+  logTimeline(state, {
+    seatIndex: slayerSeat.seatIndex,
+    kind: 'event',
+    text: `${slayerSeat.name} fired Slayer shot at ${targetSeat.name} (missed).`
+  });
   return { hit: false, events: [{ type: 'NO_EFFECT', message: `${targetSeat.name} is not the Demon.` }] };
 }
 
@@ -522,11 +558,18 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
   if (victimSeat.isDead) return { died: false, events: [`${victimSeat.name} is already dead.`], victimAbilitiesBeforeDeath: [] };
 
   const victimAbilitiesBeforeDeath = getSeatAbilities(state, victimSeat).filter((aid) => hasAbility(state, victimSeat, aid));
+  const vRoleName = getCharDef(state.script, victimSeat.trueCharacterId)?.name || victimSeat.trueCharacterId || 'Unknown';
 
   // 1. Hindu Loric
   if (!skipHindu && isLoricActive(state, 'hindu') && (state.specialState.hinduReincarnationsUsed || 0) < 4) {
     state.specialState.hinduReincarnationsUsed = (state.specialState.hinduReincarnationsUsed || 0) + 1;
     const isDemonVictim = isDemonSeat(state, victimSeat);
+    logTimeline(state, {
+      seatIndex: victimSeat.seatIndex,
+      kind: 'reincarnation',
+      text: `${victimSeat.name} (${vRoleName}) died (${cause}) and reincarnated as a Traveller (#${state.specialState.hinduReincarnationsUsed}/4 via Hindu).`,
+      maskedText: `${victimSeat.name} reincarnated as a Traveller via Hindu!`
+    });
     events.push({
       type: 'HINDU_REINCARNATE',
       seatIndex: victimSeat.seatIndex,
@@ -588,8 +631,14 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
   if (victimSeat.trueCharacterId === 'zombuul' && !victimSeat.registersAsDead) {
     victimSeat.registersAsDead = true;
     victimSeat.hasGhostVote = true;
-    victimSeat.deathHistory.push(`Fake-died (${cause}) Day ${state.dayNumber}/Night ${state.nightNumber}`);
+    victimSeat.deathHistory.push(`Fake-died (${cause}) ${state.phase === 'night' ? `Night ${state.nightNumber}` : `Day ${state.dayNumber}`}`);
     state.nightState.diedToday = true;
+    logTimeline(state, {
+      seatIndex: victimSeat.seatIndex,
+      kind: 'death',
+      text: `${victimSeat.name} appeared to die (${cause}) — secretly Zombuul's 1st death!`,
+      maskedText: `${victimSeat.name} died (${cause}) — we'll get back to what they were later!`
+    });
     events.push({ type: 'ZOMBUUL_FAKE_DEATH', message: `Zombuul (${victimSeat.name}) died once: now registers as dead!` });
     return { died: true, registeredDead: true, fakeDeath: true, events, victimAbilitiesBeforeDeath };
   }
@@ -598,7 +647,17 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
   victimSeat.isDead = true;
   victimSeat.registersAsDead = false;
   victimSeat.hasGhostVote = true;
-  victimSeat.deathHistory.push(`Died (${cause}) ${state.phase === 'night' ? `Night ${state.nightNumber}` : `Day ${state.dayNumber}`}`);
+  const whenLabel = state.phase === 'night' ? `Night ${state.nightNumber}` : `Day ${state.dayNumber}`;
+  victimSeat.deathHistory.push(`Died (${cause}) ${whenLabel}`);
+
+  logTimeline(state, {
+    phaseLabel: whenLabel,
+    seatIndex: victimSeat.seatIndex,
+    kind: cause === 'execution' ? 'execution_death' : 'death',
+    text: `${victimSeat.name} (${vRoleName}) died on ${whenLabel} (${cause}).`,
+    maskedText: `${victimSeat.name} died on ${whenLabel} (${cause}) — we'll reveal their real role at the end!`,
+    meta: { cause, charId: victimSeat.trueCharacterId }
+  });
 
   if (cause === 'execution' || state.phase !== 'night') {
     state.nightState.diedToday = true;
@@ -645,12 +704,18 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
     const lleech = state.seats.find((s) => s.trueCharacterId === 'lleech' && isActuallyAlive(s));
     if (lleech) {
       lleech.isDead = true;
-      lleech.deathHistory.push(`Died with Lleech Host (${victimSeat.name})`);
+      lleech.deathHistory.push(`Died with Lleech Host (${victimSeat.name}) ${whenLabel}`);
+      logTimeline(state, {
+        phaseLabel: whenLabel,
+        seatIndex: lleech.seatIndex,
+        kind: 'death',
+        text: `${lleech.name} (Lleech) died because Host ${victimSeat.name} died.`,
+        maskedText: `${lleech.name} also died on ${whenLabel}!`
+      });
       events.push({ type: 'LLEECH_HOST_DIED', message: `Lleech Host ${victimSeat.name} died -> Lleech (${lleech.name}) dies too!` });
     }
   }
 
-  // Grandmother dies too when Demon kills Grandchild
   if (cause === 'demon') {
     const gm = state.seats.find((s) =>
       s.seatIndex !== victimSeat.seatIndex &&
@@ -667,7 +732,7 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
   }
 
   if (isLoricActive(state, 'tor') && state.phase !== 'night') {
-    events.push({ type: 'TOR_DAY_REVEAL', message: `Tor Reveal: Tell ${victimSeat.name} they are ${victimSeat.alignment.toUpperCase()} ${getCharDef(state.script, victimSeat.trueCharacterId)?.name}!` });
+    events.push({ type: 'TOR_DAY_REVEAL', message: `Tor Reveal: Tell ${victimSeat.name} they are ${victimSeat.alignment.toUpperCase()} ${vRoleName}!` });
   }
 
   if (victimAbilitiesBeforeDeath.includes('klutz')) {
@@ -690,6 +755,13 @@ export function attemptKill(state, victimSeat, { cause = 'demon', sourceSeat = n
       sw.trueCharacterId = oldDemonId;
       sw.perceivedCharacterId = oldDemonId;
       sw.characterHistory.push(`Scarlet Woman promoted to ${oldDemonId}`);
+      logTimeline(state, {
+        phaseLabel: whenLabel,
+        seatIndex: sw.seatIndex,
+        kind: 'swap',
+        text: `Scarlet Woman ${sw.name} became the new ${getCharDef(state.script, oldDemonId)?.name}!`,
+        maskedText: `Something sinister happened behind the scenes on ${whenLabel}...`
+      });
       events.push({ type: 'SCARLET_WOMAN_PROMOTED', seatIndex: sw.seatIndex, message: `Scarlet Woman (${sw.name}) becomes the new ${getCharDef(state.script, oldDemonId)?.name}!` });
     }
   }
@@ -850,6 +922,11 @@ export function resolveVoteTally(state, nomineeSeat, votesBySeatIndex, isExile =
 export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
   const outcomes = [];
   if (!nomineeSeat) {
+    logTimeline(state, {
+      phaseLabel: `Day ${state.dayNumber}`,
+      kind: 'no_execution',
+      text: `Day ${state.dayNumber} ended with no execution.`
+    });
     if (state.specialState.mastermindExtraDayActive) {
       return { executed: false, died: false, outcomes, mastermindWinner: 'good' };
     }
@@ -884,7 +961,6 @@ export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
     outcomes.push({ type: 'WIN_TRIGGER', team: 'evil', reason: `Good Twin (${nomineeSeat.name}) was executed!` });
   }
 
-  // Princess: record trigger onExecuted (excluding self-nom); check sobriety dynamically at Night!
   if (nominatorSeat && nominatorSeat.seatIndex !== nomineeSeat.seatIndex &&
       seatHasCharacterOrAbility(state, nominatorSeat, 'princess') && !nominatorSeat.hadFirstDay) {
     state.nightState.princessTriggeredBySeat = nominatorSeat.seatIndex;
@@ -922,6 +998,12 @@ export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
   }
 
   if (preventedReason) {
+    logTimeline(state, {
+      phaseLabel: `Day ${state.dayNumber}`,
+      seatIndex: nomineeSeat.seatIndex,
+      kind: 'execution_survived',
+      text: `${nomineeSeat.name} was executed on Day ${state.dayNumber}, but survived (${preventedReason}).`
+    });
     outcomes.push({ type: 'SURVIVED_EXECUTION', message: `${nomineeSeat.name} was executed, but ${preventedReason}` });
     return { executed: true, died: false, outcomes };
   }
@@ -971,6 +1053,13 @@ export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
         outcomes.push({ type: 'MASTERMIND_EXTEND', message: `Demon died by execution with Mastermind alive: Play 1 extra Mastermind day!` });
       }
     }
+  } else {
+    logTimeline(state, {
+      phaseLabel: `Day ${state.dayNumber}`,
+      seatIndex: nomineeSeat.seatIndex,
+      kind: 'execution_survived',
+      text: `${nomineeSeat.name} was executed on Day ${state.dayNumber}, but did not die.`
+    });
   }
 
   return { executed: true, died: killRes.died, outcomes };
