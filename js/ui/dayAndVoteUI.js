@@ -1,0 +1,572 @@
+import { store } from '../state.js';
+import { getCharDef } from '../scriptLoader.js';
+import { getSettings, uid } from '../storage.js';
+import { unlockAudio, playTimerAlarm, wakeLock } from '../hardware.js';
+import {
+  isActuallyAlive,
+  registersAsAlive,
+  hasAbility,
+  checkNominationHooks,
+  resolveVoteTally,
+  resolveDayExecution,
+  checkWinConditions,
+  attemptKill,
+  expireReminders,
+  isClosedEyesVotingActive,
+  isLoricActive
+} from '../engine.js';
+import { generateGrimReveal } from '../revealGenerator.js';
+import { registerScreen, navigate, showToast, openModal, closeModal, escapeHtml } from './router.js';
+import { openEndGameModal } from './grimCanvas.js';
+
+let timerInterval = null;
+let activeVoteContext = null;
+
+export function registerDayAndVoteScreens() {
+  registerScreen('day', renderDayScreen);
+  registerScreen('vote', renderSwipeVoteScreen);
+  registerScreen('reveal', renderGrimRevealScreen);
+}
+
+function stopTimerInterval() {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+}
+
+function formatMMSS(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+// ---------- 1. Day Phase: Timers, Checklist, Day Events, Nominations & Executions ----------
+function renderDayScreen(root) {
+  const state = store.state;
+  if (!state) return navigate('menu');
+  const isPlayerMode = state.mode === 'player';
+
+  const layout = document.createElement('div');
+  layout.className = 'day-layout';
+
+  const draw = () => {
+    const s = store.state;
+    const t = s.dayState.timers;
+    const onBlock = s.dayState.currentOnBlock;
+    const aliveList = s.seats.filter((x) => registersAsAlive(x));
+    const majority = Math.ceil(aliveList.length / 2);
+    const ogClosed = isClosedEyesVotingActive(s);
+
+    const neededText = onBlock
+      ? (onBlock.tied ? `${onBlock.votes + 1} to put on block (currently tied at ${onBlock.votes})` : `${onBlock.votes} to tie, ${onBlock.votes + 1} to beat`)
+      : `${majority} votes needed for majority`;
+
+    layout.innerHTML = `
+      <div style="padding:10px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+        <!-- Timers Banner -->
+        <div class="timer-banner">
+          <div>
+            <div style="display:flex;gap:4px;margin-bottom:4px;">
+              ${['private', 'public', 'nomination'].map((stg) => `
+                <button class="btn btn-sm ${t.stage === stg ? 'btn-primary' : 'btn-ghost'}" data-tstage="${stg}">
+                  ${stg === 'private' ? 'Private Chats' : stg === 'public' ? 'Public Chat' : 'Nominations'}
+                </button>
+              `).join('')}
+            </div>
+            <div class="timer-digits" id="day-timer-digits">${formatMMSS(t.remaining)}</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+            <button id="t-start-pause" class="btn ${t.running ? 'btn-warn' : 'btn-green'}">${t.running ? '⏸ Pause' : '▶ Start'}</button>
+            <button id="t-minus" class="btn btn-sm btn-ghost">-30s</button>
+            <button id="t-plus" class="btn btn-sm btn-ghost">+30s</button>
+            <button id="t-skip" class="btn btn-sm btn-ghost">⏭ Skip Stage</button>
+          </div>
+        </div>
+
+        <!-- On The Block & Nomination Launcher -->
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <div>
+              <strong>${ogClosed ? '🤫 Secret Voting (Organ Grinder)' : (onBlock ? (onBlock.tied ? `⚖ Tied at ${onBlock.votes}` : `🪓 On The Block: ${escapeHtml(s.seats[onBlock.seatIndex]?.name)} (${onBlock.votes} votes)`) : 'No One On The Block')}</strong>
+              <div class="muted" style="font-size:12px;">${ogClosed ? 'Vote tally hidden from players' : neededText}</div>
+            </div>
+            <button id="d-to-grim" class="btn btn-sm btn-ghost">← Grimoire</button>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr auto auto;gap:6px;align-items:center;">
+            <select id="nom-by">
+              <option value="">Nominator...</option>
+              ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
+            </select>
+            <select id="nom-target">
+              <option value="">Nominee...</option>
+              ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}${x.isTraveller ? ' (T)' : ''}</option>`).join('')}
+            </select>
+            <button id="btn-start-nom" class="btn btn-primary">⚖ Nominate</button>
+            <button id="btn-start-exile" class="btn btn-warn">🚪 Exile</button>
+          </div>
+
+          ${s.dayState.nominationsToday.length > 0 ? `
+            <div style="margin-top:8px;max-height:110px;overflow-y:auto;">
+              ${s.dayState.nominationsToday.map((n) => `
+                <div style="font-size:12px;padding:3px 0;border-bottom:1px solid var(--border);">
+                  ${escapeHtml(s.seats[n.nominatorIdx]?.name)} → <strong>${escapeHtml(s.seats[n.nomineeIdx]?.name)}</strong>
+                  (${n.isExile ? 'Exile' : (ogClosed && !isPlayerMode ? `ST Secret: ${n.totalVotes}` : `${n.totalVotes} votes`)})
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- End of Day Resolution -->
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${!isPlayerMode ? `
+            <button id="btn-end-day-exec" class="btn btn-evil btn-lg" style="flex:1;">
+              ${onBlock && !onBlock.tied ? `🪓 End Day & Execute ${escapeHtml(s.seats[onBlock.seatIndex]?.name)}` : '🌙 End Day (No Execution)'}
+            </button>
+            <button id="btn-begin-night-direct" class="btn btn-good">🌙 Night ${s.nightNumber + 1}</button>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- Right Sidebar: Checklist & Day Event Logger -->
+      <aside class="grim-sidebar" style="width:100%;">
+        <button id="btn-log-day-event" class="btn btn-sm btn-primary">+ Log Day Event</button>
+        ${!isPlayerMode ? `
+          <div class="grim-sidebar-title" style="margin-top:6px;">Private Chat Checklist</div>
+          <div style="display:flex;gap:4px;">
+            <input id="chk-new-inp" placeholder="Add custom task..." style="flex:1;min-height:30px;padding:4px 6px;font-size:12px;" />
+            <button id="chk-add-btn" class="btn btn-sm btn-ghost">+</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;overflow-y:auto;flex:1;margin-top:4px;">
+            ${(s.dayState.checklist || []).map((c, idx) => `
+              <div style="display:flex;align-items:center;gap:6px;font-size:12px;opacity:${c.done ? 0.55 : 1};">
+                <input type="checkbox" data-chk-idx="${idx}" ${c.done ? 'checked' : ''} style="min-height:auto;" />
+                <span style="flex:1;${c.done ? 'text-decoration:line-through;' : ''}">${escapeHtml(c.text)}</span>
+                ${c.isCustom ? `<button data-chk-del="${idx}" style="color:#f87171;">✕</button>` : ''}
+              </div>
+            `).join('') || '<small class="muted">No active reminders.</small>'}
+          </div>
+        ` : `
+          <div class="grim-sidebar-title" style="margin-top:6px;">Day Events Log</div>
+          <div style="overflow-y:auto;flex:1;font-size:12px;">
+            ${(s.dayState.dayEvents || []).map((ev) => `<div style="padding:4px 0;border-bottom:1px solid var(--border);">${escapeHtml(ev)}</div>`).join('') || '<span class="muted">No events logged yet.</span>'}
+          </div>
+        `}
+      </aside>
+    `;
+
+    // Timer Engine Controls
+    const syncDigits = () => {
+      const el = layout.querySelector('#day-timer-digits');
+      if (el && store.state) el.textContent = formatMMSS(store.state.dayState.timers.remaining);
+    };
+
+    const ensureTicking = () => {
+      stopTimerInterval();
+      if (!store.state?.dayState.timers.running) return;
+      timerInterval = setInterval(async () => {
+        if (!store.state?.dayState.timers.running) return stopTimerInterval();
+        store.state.dayState.timers.remaining -= 1;
+        if (store.state.dayState.timers.remaining <= 0) {
+          store.state.dayState.timers.remaining = 0;
+          store.state.dayState.timers.running = false;
+          stopTimerInterval();
+          const settings = await getSettings();
+          playTimerAlarm({ sound: settings.soundEnabled, vibrate: settings.vibrateEnabled });
+          showToast('⏰ Timer Complete! Tap Start on the next stage when ready.');
+          draw();
+        } else {
+          syncDigits();
+        }
+      }, 1000);
+    };
+    if (t.running) ensureTicking();
+
+    layout.querySelectorAll('[data-tstage]').forEach((b) => {
+      b.onclick = () => {
+        stopTimerInterval();
+        store.commit((d) => {
+          const stg = b.dataset.tstage;
+          d.dayState.timers.stage = stg;
+          d.dayState.timers.remaining = d.dayState.timers.presets[stg] || 180;
+          d.dayState.timers.running = false;
+        });
+        draw();
+      };
+    });
+
+    layout.querySelector('#t-start-pause').onclick = () => {
+      unlockAudio();
+      wakeLock.acquire();
+      store.commit((d) => { d.dayState.timers.running = !d.dayState.timers.running; });
+      if (store.state.dayState.timers.running) ensureTicking();
+      else stopTimerInterval();
+      draw();
+    };
+
+    layout.querySelector('#t-minus').onclick = () => {
+      store.commit((d) => { d.dayState.timers.remaining = Math.max(0, d.dayState.timers.remaining - 30); });
+      syncDigits();
+    };
+    layout.querySelector('#t-plus').onclick = () => {
+      store.commit((d) => { d.dayState.timers.remaining += 30; });
+      syncDigits();
+    };
+    layout.querySelector('#t-skip').onclick = () => {
+      stopTimerInterval();
+      const stages = ['private', 'public', 'nomination'];
+      const next = stages[(stages.indexOf(t.stage) + 1) % stages.length];
+      store.commit((d) => {
+        d.dayState.timers.stage = next;
+        d.dayState.timers.remaining = d.dayState.timers.presets[next] || 180;
+        d.dayState.timers.running = false;
+      });
+      draw();
+    };
+
+    layout.querySelector('#d-to-grim').onclick = () => navigate('grim');
+
+    // Nomination & Exile Launchers
+    const launchVote = (isExile) => {
+      const nomBy = layout.querySelector('#nom-by').value;
+      const nomTarget = layout.querySelector('#nom-target').value;
+      if (nomBy === '' || nomTarget === '') return showToast('Select both Nominator and Nominee.');
+      const nominator = s.seats[Number(nomBy)];
+      const nominee = s.seats[Number(nomTarget)];
+
+      if (isExile) {
+        if (!nominee.isTraveller) return showToast('Only Travellers can be exiled.');
+        if (nominee.exileCalledToday) return showToast(`${nominee.name} was already called for exile today!`);
+      } else {
+        if (nominee.isTraveller) return showToast('Use Exile (not Execute) for Travellers!');
+      }
+
+      // Pause nomination timer while voting
+      stopTimerInterval();
+      const wasRunning = s.dayState.timers.running;
+      store.commit((d) => {
+        d.dayState.timers.running = false;
+        if (isExile) d.seats[nominee.seatIndex].exileCalledToday = true;
+      });
+
+      const triggers = isExile ? [] : checkNominationHooks(store.state, nominator, nominee);
+      for (const trig of triggers) {
+        if (trig.type === 'WITCH_KILL' || trig.type === 'GOLEM_KILL' || trig.type === 'VIRGIN_EXECUTE' || trig.type === 'RIOT_INSTANT_EXEC') {
+          showToast(trig.message, 4500);
+          store.commit((d) => {
+            attemptKill(d, d.seats[trig.targetSeatIndex], { cause: trig.type });
+          });
+          if (trig.endsDay) {
+            const win = checkWinConditions(store.state, { endOfDay: true });
+            if (win) return openEndGameModal(win);
+            return navigate('night');
+          }
+        }
+      }
+
+      activeVoteContext = {
+        nominatorIdx: nominator.seatIndex,
+        nomineeIdx: nominee.seatIndex,
+        isExile,
+        resumeTimerNeeded: wasRunning
+      };
+      navigate('vote');
+    };
+
+    layout.querySelector('#btn-start-nom').onclick = () => launchVote(false);
+    layout.querySelector('#btn-start-exile').onclick = () => launchVote(true);
+
+    // End Day & Execute
+    layout.querySelector('#btn-end-day-exec')?.addEventListener('click', () => {
+      stopTimerInterval();
+      let execMsgs = [];
+      let winRes = null;
+
+      store.commit((d) => {
+        const block = d.dayState.currentOnBlock;
+        if (block && !block.tied) {
+          const nominee = d.seats[block.seatIndex];
+          const nominator = d.seats[block.nominatorIdx];
+          const res = resolveDayExecution(d, nominee, nominator);
+          execMsgs = res.outcomes.map((o) => o.message || o.reason).filter(Boolean);
+          const winTrig = res.outcomes.find((o) => o.type === 'WIN_TRIGGER' || o.type === 'MASTERMIND_RESULT');
+          if (winTrig) {
+            winRes = { team: winTrig.team || winTrig.winner, reason: winTrig.reason || 'Mastermind result.' };
+          }
+        } else {
+          const res = resolveDayExecution(d, null, null);
+          if (res.mastermindWinner) winRes = { team: res.mastermindWinner, reason: 'Mastermind day ended with no execution.' };
+        }
+        expireReminders(d, 'dusk');
+        for (const x of d.seats) {
+          x.hadFirstDay = true;
+          x.exileCalledToday = false;
+          x.wasExecutedToday = false;
+        }
+        if (!winRes) winRes = checkWinConditions(d, { endOfDay: true });
+      });
+
+      if (execMsgs.length) showToast(execMsgs.join(' • '), 4500);
+      if (winRes) openEndGameModal(winRes);
+      else navigate('night');
+    });
+
+    layout.querySelector('#btn-begin-night-direct')?.addEventListener('click', () => {
+      stopTimerInterval();
+      navigate('night');
+    });
+
+    // Checklist wiring
+    layout.querySelectorAll('[data-chk-idx]').forEach((cb) => {
+      cb.onchange = () => {
+        store.commit((d) => { d.dayState.checklist[Number(cb.dataset.chkIdx)].done = cb.checked; });
+        draw();
+      };
+    });
+    layout.querySelectorAll('[data-chk-del]').forEach((b) => {
+      b.onclick = () => {
+        store.commit((d) => { d.dayState.checklist.splice(Number(b.dataset.chkDel), 1); });
+        draw();
+      };
+    });
+    layout.querySelector('#chk-add-btn')?.addEventListener('click', () => {
+      const inp = layout.querySelector('#chk-new-inp');
+      const txt = inp.value.trim();
+      if (!txt) return;
+      store.commit((d) => {
+        d.dayState.checklist.push({ id: uid('chk'), text: txt, done: false, isCustom: true });
+      });
+      draw();
+    });
+
+    layout.querySelector('#btn-log-day-event').onclick = openDayEventLoggerModal;
+  };
+
+  draw();
+  root.appendChild(layout);
+}
+
+// ---------- 2. Clockwise Swipe-to-Vote Screen ----------
+function renderSwipeVoteScreen(root) {
+  const s = store.state;
+  if (!s || !activeVoteContext) return navigate('day');
+  const { nominatorIdx, nomineeIdx, isExile, resumeTimerNeeded } = activeVoteContext;
+  const nominee = s.seats[nomineeIdx];
+  const n = s.seats.length;
+
+  // Build clockwise order starting left of nominee, ending on nominee
+  const orderIndices = [];
+  for (let offset = 1; offset <= n; offset++) {
+    orderIndices.push((nomineeIdx + offset) % n);
+  }
+
+  let cursor = 0;
+  const votesCollected = []; // { seatIndex, votes }
+  const screen = document.createElement('div');
+  screen.className = 'swipe-vote-stage';
+
+  const recordVote = (count) => {
+    votesCollected.push({ seatIndex: orderIndices[cursor], votes: count });
+    cursor += 1;
+    if (cursor >= orderIndices.length) {
+      finishVote();
+    } else {
+      draw();
+    }
+  };
+
+  const finishVote = () => {
+    const tally = resolveVoteTally(store.state, nominee, votesCollected, isExile);
+
+    store.commit((d) => {
+      if (isExile) {
+        if (tally.passedThreshold) {
+          attemptKill(d, d.seats[nomineeIdx], { cause: 'exile', skipHindu: true });
+        }
+      } else {
+        const demonVoted = votesCollected.some((v) => v.votes > 0 && d.seats[v.seatIndex]?.alignment === 'evil');
+        const minionVoted = getCharDef(d.script, d.seats[nominatorIdx]?.trueCharacterId)?.team === 'minion';
+        d.dayState.nominationsToday.push({
+          nominatorIdx,
+          nomineeIdx,
+          isExile: false,
+          totalVotes: tally.totalVotes,
+          demonVoted,
+          minionNominated: minionVoted
+        });
+        if (tally.passedThreshold) {
+          const cur = d.dayState.currentOnBlock;
+          if (!cur || tally.totalVotes > cur.votes) {
+            d.dayState.currentOnBlock = { seatIndex: nomineeIdx, nominatorIdx, votes: tally.totalVotes, tied: false };
+          } else if (tally.totalVotes === cur.votes) {
+            d.dayState.currentOnBlock = { ...cur, tied: true };
+          }
+        }
+      }
+      // Post-nomination timer 10-second floor rule!
+      if (d.dayState.timers.stage === 'nomination' && d.dayState.timers.remaining < 10) {
+        d.dayState.timers.remaining = 10;
+      }
+      if (resumeTimerNeeded) d.dayState.timers.running = true;
+    });
+
+    if (tally.warnings.length > 0) {
+      showToast(tally.warnings.join(' | '), 5000);
+    } else {
+      showToast(isExile
+        ? (tally.passedThreshold ? `${nominee.name} was EXILED (${tally.totalVotes}/${tally.threshold})!` : `Exile failed (${tally.totalVotes}/${tally.threshold}).`)
+        : `Vote complete: ${tally.totalVotes} vote(s).`
+      );
+    }
+
+    activeVoteContext = null;
+    navigate('day');
+  };
+
+  const draw = () => {
+    const voter = store.state.seats[orderIndices[cursor]];
+    const isBansheeDouble = !isExile && voter.trueCharacterId === 'banshee' &&
+      (voter.reminders || []).some((r) => r.text === 'Has Ability') && hasAbility(store.state, voter, 'banshee');
+
+    screen.innerHTML = `
+      <div style="display:flex;justify-content:space-between;width:100%;align-items:center;">
+        <span>${isExile ? '🚪 EXILE' : '⚖ VOTE'} for <strong>${escapeHtml(nominee.name)}</strong></span>
+        <span>${cursor + 1} / ${orderIndices.length}</span>
+      </div>
+
+      <div id="sv-card" class="swipe-card">
+        <div class="muted" style="font-size:12px;">Swipe UP to Vote • Swipe DOWN to Skip</div>
+        <h1 style="margin:4px 0;">${escapeHtml(voter.name)}</h1>
+        <div>
+          ${!registersAsAlive(voter)
+            ? (voter.hasGhostVote ? '<span class="pill pill-good">Dead (Has Ghost Vote)</span>' : '<span class="pill pill-evil">Dead (No Ghost Vote)</span>')
+            : '<span class="pill pill-green">Alive</span>'}
+          ${isBansheeDouble ? '<span class="pill pill-accent">Banshee (0 / 1 / 2 Votes)</span>' : ''}
+        </div>
+        <div style="display:flex;gap:10px;margin-top:8px;">
+          <button id="sv-btn-no" class="btn btn-ghost">↓ Skip (0)</button>
+          <button id="sv-btn-yes" class="btn btn-green">↑ Vote (1)</button>
+          ${isBansheeDouble ? `<button id="sv-btn-two" class="btn btn-primary">↑↑ Vote (2)</button>` : ''}
+        </div>
+      </div>
+
+      <button id="sv-cancel" class="btn btn-sm btn-ghost">Cancel Nomination</button>
+    `;
+
+    screen.querySelector('#sv-btn-no').onclick = () => recordVote(0);
+    screen.querySelector('#sv-btn-yes').onclick = () => recordVote(1);
+    screen.querySelector('#sv-btn-two')?.addEventListener('click', () => recordVote(2));
+    screen.querySelector('#sv-cancel').onclick = () => { activeVoteContext = null; navigate('day'); };
+
+    const card = screen.querySelector('#sv-card');
+    let startY = 0;
+    card.onpointerdown = (e) => {
+      if (e.target.closest('button')) return;
+      startY = e.clientY;
+      card.setPointerCapture(e.pointerId);
+    };
+    card.onpointerup = (e) => {
+      if (startY === 0) return;
+      const dy = e.clientY - startY;
+      startY = 0;
+      if (dy < -42) recordVote(1);
+      else if (dy > 42) recordVote(0);
+    };
+  };
+
+  draw();
+  root.appendChild(screen);
+}
+
+// ---------- 3. + Log Day Event Modal ----------
+function openDayEventLoggerModal() {
+  const s = store.state;
+  openModal({
+    title: 'Log Day Event',
+    bodyHtml: `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <select id="de-type">
+          <option value="slayer">Slayer Shot</option>
+          <option value="gossip">Gossip Statement</option>
+          <option value="savant">Savant Visit (2 Statements)</option>
+          <option value="artist">Artist Question</option>
+          <option value="fisherman">Fisherman Advice</option>
+          <option value="juggler">Juggler Guesses</option>
+          <option value="yaggababble">Yaggababble Phrase (+1)</option>
+          <option value="psychopath">Psychopath Day Kill</option>
+          <option value="damsel_guess">Minion Guesses Damsel</option>
+          <option value="note">General Day Note</option>
+        </select>
+        <select id="de-seat">
+          ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
+        </select>
+      </div>
+      <textarea id="de-txt" rows="3" placeholder="Details / statement / target..." style="width:100%;margin-top:8px;"></textarea>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+        <input id="de-flag" type="checkbox" style="min-height:auto;" /> Trigger / Statement True / Success
+      </label>
+    `,
+    footerHtml: `<button id="de-save" class="btn btn-primary">Record Event</button>`,
+    onMount: (m) => {
+      m.querySelector('#de-save').onclick = () => {
+        const type = m.querySelector('#de-type').value;
+        const seatIdx = Number(m.querySelector('#de-seat').value);
+        const targetSeat = s.seats[seatIdx];
+        const txt = m.querySelector('#de-txt').value.trim();
+        const flag = m.querySelector('#de-flag').checked;
+
+        store.commit((d) => {
+          if (type === 'yaggababble') d.nightState.yaggababblePhrasesToday += 1;
+          const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${targetSeat?.name}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
+          d.dayState.dayEvents.push(summary);
+          d.timeline.push({ phaseLabel: `Day ${d.dayNumber}`, seatIndex: seatIdx, text: summary });
+        });
+        closeModal();
+        showToast('Day event logged!');
+        navigate('day');
+      };
+    }
+  });
+}
+
+// ---------- 4. Grim Reveal Narrative View ----------
+function renderGrimRevealScreen(root) {
+  const s = store.state;
+  if (!s) return navigate('menu');
+  const beats = generateGrimReveal(s);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'scroll-screen';
+  wrap.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <h2 style="margin:0;">📖 Grim Reveal Script</h2>
+      <div style="display:flex;gap:8px;">
+        <button id="rev-copy" class="btn btn-sm btn-ghost">📋 Copy Text</button>
+        <button id="rev-done" class="btn btn-sm btn-primary">Main Menu →</button>
+      </div>
+    </div>
+    <div class="reveal-timeline">
+      ${beats.map((b) => `
+        <div class="reveal-beat ${b.isClimax ? 'final-climax' : ''}">
+          <strong>${escapeHtml(b.title)}</strong>
+          <div style="white-space:pre-line;margin-top:4px;">${escapeHtml(b.body)}</div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+
+  wrap.querySelector('#rev-copy').onclick = async () => {
+    const plain = beats.map((b) => `### ${b.title}\n${b.body}`).join('\n\n');
+    try {
+      await navigator.clipboard.writeText(plain);
+      showToast('Grim Reveal copied to clipboard!');
+    } catch {
+      showToast('Copy failed.');
+    }
+  };
+  wrap.querySelector('#rev-done').onclick = () => navigate('menu');
+  root.appendChild(wrap);
+}

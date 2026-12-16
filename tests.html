@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BotC Grimoire Rules Verification Suite</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #090c14; color: #f8fafc; padding: 20px; }
+    .pass { color: #4ade80; }
+    .fail { color: #f87171; }
+    .item { padding: 8px 12px; margin: 6px 0; background: #121725; border-radius: 8px; border: 1px solid #28324d; }
+  </style>
+</head>
+<body>
+  <h1>BotC Rules &amp; Regression Suite</h1>
+  <div id="summary"></div>
+  <div id="results"></div>
+  <script type="module">
+    import { runAllTests } from './js/tests.js';
+    const res = runAllTests();
+    const passed = res.filter((r) => r.pass).length;
+    document.getElementById('summary').innerHTML = `<h2>${passed} / ${res.length} Tests Passed</h2>`;
+    document.getElementById('results').innerHTML = res
+      .map((r) => `<div class="item ${r.pass ? 'pass' : 'fail'}"><strong>${r.pass ? '✓ PASS' : '✗ FAIL'}</strong> — ${r.name}${r.error ? `<br><small>${r.error}</small>` : ''}</div>`)
+      .join('');
+  </script>
+</body>
+</html>
