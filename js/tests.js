@@ -1331,7 +1331,8 @@ export function runAllTests() {
     assert(seatHasCharacterOrAbility(s, s.seats[0], 'chef'));
   });
 
-  t('Travellers', '2. Barista: Sober & Healthy overrides Poisoner AND Vortox', () => {
+  t('Travellers', '2. Barista: Sober & Healthy overrides Poisoner AND Vortox; mode 1/2 spec present', () => {
+    assert(NIGHT_ACTION_SPEC.barista.booleanChoice.length === 2);
     const s = mkState(['vortox', 'barista'], 7); setRole(s, 0, 'empath'); setRole(s, 1, 'vortox');
     s.seats[0].droisonSources.push({ id: 'p', sourceChar: 'poisoner', type: 'poison', expires: 'next_night' });
     s.seats[0].reminders.push({ uid: 'b1', text: 'Sober & Healthy', sourceChar: 'barista', expires: 'dusk' });
@@ -1522,7 +1523,7 @@ export function runAllTests() {
     assert(OFFICIAL_CHARACTERS.zenomancer.reminders[0].text === '?');
   });
 
-  // ==================== I. CROSS-CHARACTER JINXES & NEW REGRESSION CHECKS (32) ====================
+  // ==================== I. CROSS-CHARACTER JINXES & REGRESSION CHECKS (34) ====================
   t('Jinxes & Regression', 'Leviathan + Monk/Soldier execution triggers Good Win', () => {
     const s = mkState(['leviathan'], 7);
     setRole(s, 0, 'leviathan'); setRole(s, 1, 'soldier');
@@ -1710,9 +1711,8 @@ export function runAllTests() {
     assert(sawMultiVI || s.bagConfig.counts.villageidiot >= 1);
   });
 
-  // 5 Newly Added Tests from Latest Playtest Fixes
   t('Jinxes & Regression', 'Unused script Travellers never generate Night bluff-padding steps', () => {
-    const s = mkState([], 7); // TB includes Bureaucrat, Thief, Beggar, Gunslinger, Scapegoat
+    const s = mkState([], 7);
     s.nightNumber = 1;
     const q1 = buildNightQueue(s);
     assert(!q1.some((x) => x.type === 'pad' && (x.slotId === 'bureaucrat' || x.slotId === 'thief')));
@@ -1748,6 +1748,19 @@ export function runAllTests() {
     s.seats[1].reminders.push({ uid: 'r1', text: 'Townsfolk', sourceChar: 'washerwoman' });
     const snap = buildSpyGrimSnapshot(s);
     assert(snap.seats[1].x > 0 && snap.seats[1].y > 0 && snap.seats[1].reminders.length === 1);
+  });
+
+  t('Jinxes & Regression', 'Oracle with 0 dead players under Vortox still offers false option 1', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'oracle'); setRole(s, 1, 'vortox');
+    const res = computeInfoOptions(s, s.seats[0], 'oracle');
+    assert(res.options.some((o) => o.value === '1' && !o.forbidden) && res.recommendedValue === '1');
+  });
+
+  t('Jinxes & Regression', 'NIGHT_ACTION_SPEC validates Courtier, Bureaucrat, Thief, Fearmonger, Ogre, Professor, & Barber', () => {
+    for (const id of ['courtier', 'bureaucrat', 'thief', 'fearmonger', 'ogre', 'professor', 'barber']) {
+      assert(Boolean(NIGHT_ACTION_SPEC[id]), `Missing NIGHT_ACTION_SPEC for ${id}`);
+    }
   });
 
   return results;

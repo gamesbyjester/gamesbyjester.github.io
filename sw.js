@@ -76,9 +76,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Bypass browser HTTP cache (GitHub Pages 10m max-age) when online; fall back to SW cache offline
   event.respondWith(
-    fetch(new Request(request, { cache: 'no-cache' }))
+    fetch(request)
       .then((res) => {
         if (res && res.ok) {
           const clone = res.clone();

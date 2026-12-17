@@ -12,6 +12,7 @@ import {
   isPrincessBlockingDemonKill,
   isUnawareEvil,
   getEligibleEvilRecipients,
+  getPossibleRegistrations,
   isLoricActive,
   recomputeAuras,
   attemptKill,
@@ -302,7 +303,6 @@ function renderNightScreen(root) {
         </div>
       `;
     } else {
-      // Standard Character, Fabled/Loric, or Custom/Homebrew Wake
       const seat = step.seatIndex != null ? state.seats[step.seatIndex] : null;
       const spec = NIGHT_ACTION_SPEC[step.slotId] || { pickPlayers: 0, hasInfo: false, fallbackTextCard: true };
       const droisoned = seat ? (isDroisoned(state, seat) || seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette') : false;
@@ -395,7 +395,6 @@ function renderNightScreen(root) {
             ${spec.hasInfo ? renderAllInfoOptionsHtml(infoRes, selectedInfoVal, overrideMode, customOverrideText) : ''}
           ` : ''}
 
-          <!-- Unified Action Bar (ALWAYS rendered for pair_role, info, choices, & fallback roles!) -->
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
             ${(spec.mode !== 'pair_role' && (spec.pickPlayers > 0 || spec.pickChar || spec.booleanChoice) && !spec.hasInfo && !spec.gainedAbilityCard && !spec.showsTargetRole && !spec.pickTwoChars && showMainInputs)
               ? `<button id="n-apply-choice" class="btn btn-green">Confirm &amp; Apply</button>` : ''}
@@ -412,7 +411,6 @@ function renderNightScreen(root) {
 
     container.innerHTML = `<div class="night-main">${mainHtml}</div>${sideHtml}`;
 
-    // ---------- Event Wiring ----------
     container.querySelector('#n-to-grim')?.addEventListener('click', () => navigate('grim'));
     container.querySelector('#n-custom-card')?.addEventListener('click', openCustomNightcardModal);
     container.querySelectorAll('[data-jump]').forEach((b) => {
@@ -436,7 +434,6 @@ function renderNightScreen(root) {
 
     container.querySelector('#n-next')?.addEventListener('click', advanceStep);
 
-    // Setup Reminder Wiring
     const srBox = container.querySelector('#sr-grim-box');
     if (srBox) {
       const n = state.seats.length;
@@ -632,7 +629,6 @@ function renderNightScreen(root) {
 
     container.querySelector('#n-skip-choice-card')?.addEventListener('click', () => { choiceRevealed = true; draw(); });
 
-    // Pair + Role Wiring (Washerwoman / Librarian / Investigator)
     container.querySelector('#pr-role-sel')?.addEventListener('change', (e) => {
       selectedCharId = e.target.value;
       const sug = getPairRoleSuggestions(state, step.slotId);
@@ -670,7 +666,6 @@ function renderNightScreen(root) {
       });
     }
 
-    // Standard Picks Mini-Grim
     const miniBox = container.querySelector('#mini-grim-box');
     if (miniBox) {
       const spec = NIGHT_ACTION_SPEC[step.slotId] || {};
@@ -739,7 +734,6 @@ function renderNightScreen(root) {
       draw();
     });
 
-    // Safe Show Nightcard Handler (fixes `pickedSeats` ReferenceError!)
     container.querySelector('#n-show-info-card')?.addEventListener('click', () => {
       const curState = store.state;
       const seat = step.seatIndex != null ? curState.seats[step.seatIndex] : null;
@@ -972,6 +966,99 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedI
       for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.text !== 'Is The Demon');
       targets[0].reminders.push({ uid: `lm_${Date.now()}`, text: 'Is The Demon', sourceChar: 'lilmonsta', expires: 'permanent', color: '#ef4444' });
       showToast(`${targets[0].name} is babysitting Lil' Monsta!`);
+    } else if (slot === 'bureaucrat' && targets[0] && chooser && hasAbility(d, chooser, 'bureaucrat')) {
+      for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.sourceChar !== 'bureaucrat');
+      targets[0].reminders.push({ uid: `bur_${Date.now()}`, text: '3 Votes', sourceChar: 'bureaucrat', expires: 'dusk', color: '#eab308' });
+      showToast(`${targets[0].name} has 3 Votes tomorrow!`);
+    } else if (slot === 'thief' && targets[0] && chooser && hasAbility(d, chooser, 'thief')) {
+      for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.sourceChar !== 'thief');
+      targets[0].reminders.push({ uid: `thf_${Date.now()}`, text: 'Negative Vote', sourceChar: 'thief', expires: 'dusk', color: '#ef4444' });
+      showToast(`${targets[0].name} has Negative Vote tomorrow!`);
+    } else if (slot === 'fearmonger' && targets[0] && chooser && hasAbility(d, chooser, 'fearmonger')) {
+      const prevTarget = d.seats.find((x) => x.reminders.some((r) => r.sourceChar === 'fearmonger' && r.text === 'Fear'));
+      for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.sourceChar !== 'fearmonger');
+      targets[0].reminders.push({ uid: `fear_${Date.now()}`, text: 'Fear', sourceChar: 'fearmonger', expires: 'permanent', color: '#ef4444' });
+      if (!prevTarget || prevTarget.seatIndex !== targets[0].seatIndex) {
+        showToast(`Fearmonger picked a new player — ANNOUNCE PUBLICLY AT DAWN!`);
+      }
+    } else if (slot === 'ogre' && targets[0] && chooser) {
+      for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.sourceChar !== 'ogre');
+      targets[0].reminders.push({ uid: `ogre_${Date.now()}`, text: 'Friend', sourceChar: 'ogre', expires: 'permanent', color: '#eab308' });
+      const regs = getPossibleRegistrations(d, targets[0], 'ogre');
+      const align = regs.alignments.has('evil') ? 'evil' : 'good';
+      applyAlignmentChange(d, chooser, align, { sourceChar: 'ogre' });
+      showToast(`Ogre silently set Friend (${targets[0].name}).`);
+    } else if (slot === 'courtier' && selectedCharId && chooser && hasAbility(d, chooser, 'courtier')) {
+      chooser.reminders.push({ uid: `ct_na_${Date.now()}`, text: 'No Ability', sourceChar: 'courtier', expires: 'permanent', color: '#3b82f6' });
+      for (const x of d.seats) {
+        if (x.trueCharacterId === selectedCharId) {
+          x.droisonSources.push({ id: `ct_drk_${Date.now()}`, sourceSeatIndex: null, sourceChar: 'courtier', type: 'drunk', expires: 'permanent', endsOnSourceLoss: false });
+          x.reminders.push({ uid: `ct_r_${Date.now()}`, text: 'Drunk 3', sourceChar: 'courtier', expires: 'permanent', color: '#eab308' });
+          showToast(`${x.name} marked Courtier Drunk (3 days)!`);
+        }
+      }
+    } else if (slot === 'professor' && targets[0] && chooser) {
+      chooser.reminders.push({ uid: `prof_na_${Date.now()}`, text: 'No Ability', sourceChar: 'professor', expires: 'permanent', color: '#3b82f6' });
+      const regs = getPossibleRegistrations(d, targets[0]);
+      if (hasAbility(d, chooser, 'professor') && regs.teams.has('townsfolk') && targets[0].isDead) {
+        targets[0].isDead = false;
+        targets[0].registersAsDead = false;
+        targets[0].reminders = targets[0].reminders.filter((r) => r.text !== 'No Ability');
+        targets[0].deathHistory.push(`Resurrected Night ${d.nightNumber} by Professor`);
+        logTimeline(d, { seatIndex: targets[0].seatIndex, kind: 'resurrection', text: `${targets[0].name} was resurrected by Professor on Night ${d.nightNumber}.` });
+        showToast(`${targets[0].name} resurrected!`);
+      }
+    } else if (slot === 'bonecollector' && targets[0] && chooser && hasAbility(d, chooser, 'bonecollector')) {
+      chooser.reminders.push({ uid: `bc_na_${Date.now()}`, text: 'No Ability', sourceChar: 'bonecollector', expires: 'permanent', color: '#eab308' });
+      targets[0].reminders.push({ uid: `bc_ha_${Date.now()}`, text: 'Has Ability', sourceChar: 'bonecollector', expires: 'dusk', color: '#22c55e' });
+      showToast(`${targets[0].name} regained their ability until dusk!`);
+    } else if (slot === 'barista' && targets[0] && chooser) {
+      const mode2 = (selectedInfoVal || '').includes('2');
+      targets[0].reminders.push({ uid: `bar_${Date.now()}`, text: mode2 ? 'Acts Twice' : 'Sober & Healthy', sourceChar: 'barista', expires: 'dusk', color: '#22c55e' });
+      showToast(`${targets[0].name} received Barista ${mode2 ? 'Acts Twice' : 'Sober & Healthy'}!`);
+    } else if (slot === 'barber' && targets.length === 2) {
+      const [a, b] = targets;
+      const aRole = a.trueCharacterId;
+      const bRole = b.trueCharacterId;
+      const resA = applyCharacterChange(d, a, bRole, { sourceChar: 'barber' });
+      const resB = applyCharacterChange(d, b, aRole, { sourceChar: 'barber' });
+      if (resA.ok && !resA.silentConversion) {
+        insertFollowUpSubstep(d, curStepIdx, {
+          type: 'followup', slotId: 'barber_w1', seatIndex: a.seatIndex,
+          title: `Wake ${a.name} (Barber Swap -> ${getCharDef(d.script, bRole)?.name})`,
+          reminderText: `Inform ${a.name} of their new role.`,
+          nightcardPayload: { title: 'YOU ARE', charId: bRole, alignment: a.alignment, subtitle: getCharDef(d.script, bRole)?.name, abilityText: getCharDef(d.script, bRole)?.ability }
+        });
+      }
+      if (resB.ok && !resB.silentConversion) {
+        insertFollowUpSubstep(d, curStepIdx, {
+          type: 'followup', slotId: 'barber_w2', seatIndex: b.seatIndex,
+          title: `Wake ${b.name} (Barber Swap -> ${getCharDef(d.script, aRole)?.name})`,
+          reminderText: `Inform ${b.name} of their new role.`,
+          nightcardPayload: { title: 'YOU ARE', charId: aRole, alignment: b.alignment, subtitle: getCharDef(d.script, aRole)?.name, abilityText: getCharDef(d.script, aRole)?.ability }
+        });
+      }
+    } else if (slot === 'cacklejack' && targets[0] && selectedCharId) {
+      const res = applyCharacterChange(d, targets[0], selectedCharId, { sourceChar: 'cacklejack' });
+      if (res.ok && !res.silentConversion) {
+        const cDef = getCharDef(d.script, selectedCharId);
+        insertFollowUpSubstep(d, curStepIdx, {
+          type: 'followup', slotId: 'cack_w', seatIndex: targets[0].seatIndex,
+          title: `Wake ${targets[0].name} (Cacklejack -> ${cDef?.name})`,
+          reminderText: `Inform ${targets[0].name} of their new character.`,
+          nightcardPayload: { title: 'YOU ARE', charId: selectedCharId, alignment: targets[0].alignment, subtitle: cDef?.name, abilityText: cDef?.ability }
+        });
+      }
+    } else if (slot === 'summoner' && targets[0] && selectedCharId && chooser && hasAbility(d, chooser, 'summoner')) {
+      applyAlignmentChange(d, targets[0], 'evil', { sourceChar: 'summoner' });
+      applyCharacterChange(d, targets[0], selectedCharId, { sourceChar: 'summoner' });
+      const dDef = getCharDef(d.script, selectedCharId);
+      insertFollowUpSubstep(d, curStepIdx, {
+        type: 'followup', slotId: 'sum_w', seatIndex: targets[0].seatIndex,
+        title: `Wake ${targets[0].name} (Summoned Evil ${dDef?.name})`,
+        reminderText: `Inform ${targets[0].name} they are now the Evil ${dDef?.name}.`,
+        nightcardPayload: { title: 'YOU ARE', charId: selectedCharId, alignment: 'evil', subtitle: `Evil ${dDef?.name}`, abilityText: dDef?.ability }
+      });
     } else if (slot === 'organgrinder' && chooser && selectedInfoVal) {
       chooser.organGrinderDrunkTonight = selectedInfoVal.toLowerCase().includes('drunk');
     } else if (slot === 'poisoner' && targets[0]) {
@@ -1276,7 +1363,6 @@ function openCustomNightcardModal() {
   });
 }
 
-// Supports visual physical-shaped Grim Nightcard (`p.grimSeats`), paged cards, & final-page-only slider!
 export function showNightcardOverlay(pages = [], { stripRoleForTor = false } = {}, onDone = null) {
   let pageIdx = 0;
   store.setPlayerFacingLocked(true);

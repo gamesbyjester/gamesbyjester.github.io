@@ -11,6 +11,7 @@ import {
   isFabledActive,
   isLoricActive,
   getSeatAbilities,
+  seatHasCharacterOrAbility,
   getPossibleRegistrations,
   getAliveNeighbors,
   getRegistersAliveTotal
@@ -113,7 +114,7 @@ export const NIGHT_ACTION_SPEC = {
   thief: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player (not yourself)' },
   bonecollector: { pickPlayers: 1, deadOnly: true, hasInfo: false, choiceCardPrompt: 'Choose a dead player (or skip)' },
   harlot: { pickPlayers: 1, aliveOnly: true, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose an alive player' },
-  barista: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: null },
+  barista: { pickPlayers: 1, booleanChoice: ['1: Sober & Healthy', '2: Acts Twice'], hasInfo: false, choiceCardPrompt: null },
   cacklejack: { pickPlayers: 1, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: null }
 };
 
@@ -590,7 +591,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   if (roleId === 'oracle') {
     const deadSeats = state.seats.filter((s) => !registersAsAlive(s));
     const evilNames = deadSeats.filter((s) => getPossibleRegistrations(state, s).alignments.has('evil')).map((s) => s.name);
-    return makeNumericResult(computeSumOfAlignments(state, deadSeats, 'evil'), 0, Math.max(0, deadSeats.length), (v) =>
+    return makeNumericResult(computeSumOfAlignments(state, deadSeats, 'evil'), 0, Math.max(1, deadSeats.length), (v) =>
       evilNames.length ? `${v} dead evil (${evilNames.join(', ')})` : '0 dead evil players'
     );
   }
@@ -604,7 +605,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
 
   if (roleId === 'mathematician') {
     const abNames = state.seats.filter((s) => s.seatIndex !== seat.seatIndex && s.malfunctionedTonight).map((s) => s.name);
-    return makeNumericResult([abNames.length], 0, Math.max(0, state.seats.length - 1), (v) =>
+    return makeNumericResult([abNames.length], 0, Math.max(1, state.seats.length - 1), (v) =>
       abNames.length ? `${v} because ${abNames.join(', ')} malfunctioned` : '0 malfunctions tonight'
     );
   }
@@ -623,7 +624,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     }
     const vals = [];
     for (let x = minC; x <= maxC; x++) vals.push(x);
-    return makeNumericResult(vals, 0, Math.min(5, Math.max(0, guesses.length)), (v) => `${v} matching Day 1 Juggler guess(es)`);
+    return makeNumericResult(vals, 0, Math.min(5, Math.max(1, guesses.length)), (v) => `${v} matching Day 1 Juggler guess(es)`);
   }
 
   if (['flowergirl', 'towncrier', 'fortuneteller', 'seamstress', 'villageidiot'].includes(roleId)) {
@@ -660,10 +661,10 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
       trueSet = computeFortuneTellerTruth(state, pickedSeats);
       const rh = pickedSeats.find((p) => (p.reminders || []).some((r) => r.text === 'Red Herring'));
       const dem = pickedSeats.find((p) => isDemonSeat(state, p));
-      const mis = pickedSeats.find((p) => getPossibleRegistrations(state, p).misregisteredTeams.has('demon'));
+      const rec = pickedSeats.find((p) => getPossibleRegistrations(state, p).misregisteredTeams.has('demon'));
       if (dem) trueReason = `Yes because ${dem.name} is the Demon`;
       else if (rh) trueReason = `Yes because ${rh.name} is Red Herring`;
-      else if (mis) trueReason = `Yes possible because ${mis.name} can register as Demon`;
+      else if (rec) trueReason = `Yes possible because ${rec.name} can register as Demon`;
       else trueReason = `No because neither ${pickedSeats[0].name} nor ${pickedSeats[1].name} is Demon or Red Herring`;
     } else if (roleId === 'seamstress' && pickedSeats.length === 2) {
       trueSet = computeSeamstressTruth(state, pickedSeats);
@@ -796,6 +797,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     kind: 'role_or_multi',
     roleOptions: scriptRoleOptions,
     validSeatHints,
+    recommendedReason: droisoned ? `${droisonNote} — any option valid` : 'Valid script targets highlighted',
     vortoxMustBeFalse,
     droisoned,
     allowOverride: true
