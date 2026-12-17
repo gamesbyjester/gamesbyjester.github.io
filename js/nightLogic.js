@@ -145,7 +145,7 @@ export function getSlotHolders(state, slotId) {
 export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
   const ns = state.nightState;
   const def = getCharDef(state.script, slotId);
-  if (def?.team === 'traveller') return true; // Everyone knows Travellers in play — no bluff padding!
+  if (def?.team === 'traveller') return true;
   if (slotId === 'poppygrower' || slotId === 'tinker') return true;
   if (!isFirstNight) {
     if (slotId === 'undertaker' && (ns.executedAndDiedToday || []).length === 0) return true;
@@ -232,7 +232,6 @@ export function buildNightQueue(state) {
   for (const slotId of order) {
     if (slotId === 'dusk') {
       queue.push({ type: 'system', slotId: 'dusk', title: `Night ${state.nightNumber} — Dusk`, reminderText: 'All players close eyes.' });
-      // Inject Puzzlemaster Drunk setup reminder if Puzzlemaster is in play on Night 1 and reminder not placed!
       if (isFirst && state.seats.some((x) => seatHasCharacterOrAbility(state, x, 'puzzlemaster')) &&
           !state.seats.some((x) => (x.reminders || []).some((r) => r.text === 'Drunk' && r.sourceChar === 'puzzlemaster'))) {
         queue.push({
@@ -495,7 +494,6 @@ export function getPairRoleSuggestions(state, roleId) {
   };
 }
 
-// Computes ALL conceivable options with clear explanations on BOTH Blue true & Green recommended picks!
 export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   const trueDef = getCharDef(state.script, seat.trueCharacterId);
   const isTrueTownsfolk = trueDef?.team === 'townsfolk';
@@ -662,10 +660,10 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
       trueSet = computeFortuneTellerTruth(state, pickedSeats);
       const rh = pickedSeats.find((p) => (p.reminders || []).some((r) => r.text === 'Red Herring'));
       const dem = pickedSeats.find((p) => isDemonSeat(state, p));
-      const rec = pickedSeats.find((p) => getPossibleRegistrations(state, p).misregisteredTeams.has('demon'));
+      const mis = pickedSeats.find((p) => getPossibleRegistrations(state, p).misregisteredTeams.has('demon'));
       if (dem) trueReason = `Yes because ${dem.name} is the Demon`;
       else if (rh) trueReason = `Yes because ${rh.name} is Red Herring`;
-      else if (rec) trueReason = `Yes possible because ${rec.name} can register as Demon`;
+      else if (mis) trueReason = `Yes possible because ${mis.name} can register as Demon`;
       else trueReason = `No because neither ${pickedSeats[0].name} nor ${pickedSeats[1].name} is Demon or Red Herring`;
     } else if (roleId === 'seamstress' && pickedSeats.length === 2) {
       trueSet = computeSeamstressTruth(state, pickedSeats);
