@@ -16,7 +16,6 @@ import {
   getRegistersAliveTotal
 } from './engine.js';
 
-// Per-role UI & choice contract so Night Console shows ONLY relevant inputs
 export const NIGHT_ACTION_SPEC = {
   // Gained / Character-Pick Roles
   alchemist: { pickPlayers: 0, pickChar: 'minion', hasInfo: false, gainedAbilityCard: true, choiceCardPrompt: null },
@@ -31,7 +30,7 @@ export const NIGHT_ACTION_SPEC = {
   librarian: { mode: 'pair_role', team: 'outsider', remPrimary: 'Outsider', remWrong: 'Wrong', hasInfo: true },
   investigator: { mode: 'pair_role', team: 'minion', remPrimary: 'Minion', remWrong: 'Wrong', hasInfo: true },
 
-  // Pure Numeric / YesNo / Direction Info (No player pick)
+  // Pure Numeric / YesNo / Direction Info
   chef: { pickPlayers: 0, hasInfo: true },
   empath: { pickPlayers: 0, hasInfo: true },
   clockmaker: { pickPlayers: 0, hasInfo: true },
@@ -44,8 +43,15 @@ export const NIGHT_ACTION_SPEC = {
   general: { pickPlayers: 0, hasInfo: true },
   undertaker: { pickPlayers: 0, hasInfo: true, pickChar: 'all_script' },
 
-  // Direct ST Seat Picks (Reminder auto-applied + optional info card)
-  noble: { pickPlayers: 3, hasInfo: false, reminderOnPick: 'Know', hintRole: 'noble' },
+  // Text / Secret Word / Custom Card Roles
+  mezepheles: { pickPlayers: 0, textPrompt: 'Secret Word', defaultText: 'CLOCKWORK', hasInfo: false },
+  yaggababble: { pickPlayers: 0, textPrompt: 'Secret Phrase', defaultText: 'I love toast', hasInfo: false },
+  amnesiac: { pickPlayers: 0, textPrompt: 'Custom Card / Info', hasInfo: false },
+  wizard: { pickPlayers: 0, textPrompt: 'Wizard Card / Effect', hasInfo: false },
+  duchess: { pickPlayers: 0, numberRange: [0, 3], hasInfo: false },
+
+  // Direct ST Seat Picks
+  noble: { pickPlayers: 3, hasInfo: false, reminderOnPick: 'Know' },
   knight: { pickPlayers: 2, hasInfo: false, useHints: true, reminderOnPick: 'Know' },
   steward: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Know' },
   bountyhunter: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Known' },
@@ -53,13 +59,14 @@ export const NIGHT_ACTION_SPEC = {
   balloonist: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Seen' },
   highpriestess: { pickPlayers: 1, hasInfo: false },
   king: { pickPlayers: 1, hasInfo: false, aliveOnly: true, showsTargetRole: true },
+  lilmonsta: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: null },
 
   // Player Choice -> Info
   fortuneteller: { pickPlayers: 2, hasInfo: true, choiceCardPrompt: 'Choose 2 players' },
   chambermaid: { pickPlayers: 2, aliveOnly: true, excludeSelf: true, hasInfo: true, choiceCardPrompt: 'Pick 2 alive players (not yourself)' },
   seamstress: { pickPlayers: 2, excludeSelf: true, hasInfo: true, choiceCardPrompt: 'Choose 2 players (not yourself)' },
   villageidiot: { pickPlayers: 1, hasInfo: true, choiceCardPrompt: 'Choose a player' },
-  dreamer: { pickPlayers: 1, excludeSelf: true, excludeTravellers: true, hasInfo: true, pickChar: 'all_script', choiceCardPrompt: 'Choose a player' },
+  dreamer: { pickPlayers: 1, excludeSelf: true, excludeTravellers: true, hasInfo: false, pickTwoChars: true, choiceCardPrompt: 'Choose a player' },
 
   // Player Choice + Character
   pithag: { pickPlayers: 1, pickChar: 'all_script', hasInfo: false, allowAllToggle: true, choiceCardPrompt: 'Choose a player and a character' },
@@ -67,7 +74,7 @@ export const NIGHT_ACTION_SPEC = {
   gambler: { pickPlayers: 1, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: 'Choose a player and guess their character' },
   summoner: { pickPlayers: 1, pickChar: 'demon', hasInfo: false, choiceCardPrompt: 'Choose a player and a Demon' },
 
-  // Choice-Only (Mini-Grim ONLY, no character dropdowns!)
+  // Choice-Only (Mini-Grim ONLY)
   poisoner: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to poison' },
   monk: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player to protect (not yourself)' },
   innkeeper: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Choose 2 players to protect' },
@@ -137,6 +144,8 @@ export function getSlotHolders(state, slotId) {
 
 export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
   const ns = state.nightState;
+  const def = getCharDef(state.script, slotId);
+  if (def?.team === 'traveller') return true; // Everyone knows Travellers in play — no bluff padding!
   if (slotId === 'poppygrower' || slotId === 'tinker') return true;
   if (!isFirstNight) {
     if (slotId === 'undertaker' && (ns.executedAndDiedToday || []).length === 0) return true;
@@ -223,10 +232,20 @@ export function buildNightQueue(state) {
   for (const slotId of order) {
     if (slotId === 'dusk') {
       queue.push({ type: 'system', slotId: 'dusk', title: `Night ${state.nightNumber} — Dusk`, reminderText: 'All players close eyes.' });
+      // Inject Puzzlemaster Drunk setup reminder if Puzzlemaster is in play on Night 1 and reminder not placed!
+      if (isFirst && state.seats.some((x) => seatHasCharacterOrAbility(state, x, 'puzzlemaster')) &&
+          !state.seats.some((x) => (x.reminders || []).some((r) => r.text === 'Drunk' && r.sourceChar === 'puzzlemaster'))) {
+        queue.push({
+          type: 'setup_reminder',
+          slotId: 'puzzlemaster',
+          reminderText: 'Drunk',
+          title: 'Place Puzzlemaster "Drunk" Reminder',
+          description: 'Tap 1 player to be permanently Puzzlemaster Drunk.'
+        });
+      }
       continue;
     }
     if (slotId === 'dawn') {
-      // Day-info prep steps for alive active Savant / Fisherman / non-night Amnesiac (incl. Drunk simulating!)
       for (const seat of state.seats) {
         if (!isActuallyAlive(seat)) continue;
         const perceivedOrTrue = (seat.trueCharacterId === 'drunk' || seat.trueCharacterId === 'marionette')
@@ -330,7 +349,6 @@ export function buildNightQueue(state) {
       continue;
     }
 
-    // Inject Setup Reminder step right before character wakes if missing!
     if (slotId === 'fortuneteller' && !state.seats.some((x) => (x.reminders || []).some((r) => r.text === 'Red Herring'))) {
       queue.push({
         type: 'setup_reminder',
@@ -429,7 +447,6 @@ export function scheduleGainedAbilityStep(state, afterIndex, roleId, seatIndex) 
   const curW = getCanonicalWeight(curSlotId, isFirst) ?? 50;
   const newW = getCanonicalWeight(roleId, isFirst);
 
-  // If slot already passed tonight -> insert immediately next; if later -> splice into proper position (replacing pad if present)
   if (newW === null || newW <= curW) {
     state.nightState.queue.splice(afterIndex + 1, 0, step);
   } else {
@@ -450,18 +467,15 @@ export function scheduleGainedAbilityStep(state, afterIndex, roleId, seatIndex) 
   }
 }
 
-// Washerwoman / Librarian / Investigator smart Pair + Role auto-fill helper
 export function getPairRoleSuggestions(state, roleId) {
   const spec = NIGHT_ACTION_SPEC[roleId];
   const team = spec.team;
   const remPrimary = spec.remPrimary;
   const remWrong = spec.remWrong;
 
-  // Check if reminders were already placed on the Grim
   const prePrimarySeat = state.seats.find((s) => (s.reminders || []).some((r) => r.text === remPrimary && r.sourceChar === roleId));
   const preWrongSeat = state.seats.find((s) => (s.reminders || []).some((r) => r.text === remWrong && r.sourceChar === roleId));
 
-  // Find characters of `team` currently in play (including Hermit for Outsiders, or Spy/Recluse misregistrations)
   const inPlayRoleHolders = {};
   for (const cid of state.script.charIds) {
     const def = getCharDef(state.script, cid);
@@ -481,7 +495,7 @@ export function getPairRoleSuggestions(state, roleId) {
   };
 }
 
-// Always returns ALL conceivable options (auto-selecting Blue true or Green recommended, keeping wrong options grey & clickable!)
+// Computes ALL conceivable options with clear explanations on BOTH Blue true & Green recommended picks!
 export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   const trueDef = getCharDef(state.script, seat.trueCharacterId);
   const isTrueTownsfolk = trueDef?.team === 'townsfolk';
@@ -491,6 +505,16 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
 
   const vortoxMustBeFalse = vortoxActive && isTrueTownsfolk;
   const unrestricted = droisoned || vortoxMustBeFalse;
+
+  const droisonNote = seat.trueCharacterId === 'drunk'
+    ? `${seat.name} is The Drunk`
+    : seat.trueCharacterId === 'marionette'
+    ? `${seat.name} is The Marionette`
+    : vortoxMustBeFalse
+    ? `Vortox forces false Townsfolk info`
+    : droisoned
+    ? `${seat.name} is Drunk/Poisoned`
+    : '';
 
   const bluffReasonMap = new Map();
   const accusedReasonMap = new Map();
@@ -505,33 +529,42 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
 
   const pickRecommended = (options) => {
     const blue = options.find((o) => o.isTrue && !o.forbidden);
-    if (blue) return blue.value;
+    if (blue) return { val: blue.value, reason: blue.recommendedReason };
     const green = options.find((o) => !o.forbidden && o.recommendedReason);
-    if (green) return green.value;
+    if (green) return { val: green.value, reason: green.recommendedReason };
     const anyAllowed = options.find((o) => !o.forbidden);
-    return anyAllowed ? anyAllowed.value : options[0]?.value ?? null;
+    return { val: anyAllowed ? anyAllowed.value : options[0]?.value ?? null, reason: anyAllowed?.recommendedReason || null };
   };
 
-  const makeNumericResult = (trueVals, minV, maxV) => {
+  const makeNumericResult = (trueVals, minV, maxV, trueReasonFn) => {
     const trueSet = new Set(trueVals);
     const options = [];
     for (let v = minV; v <= maxV; v++) {
       const isTrue = trueSet.has(v);
       const forbidden = vortoxMustBeFalse && isTrue;
       const tier = isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey');
+      const reason = isTrue
+        ? (forbidden ? `TRUE (${v}) — Forbidden by Vortox` : trueReasonFn(v))
+        : (unrestricted ? `${droisonNote} — false option` : null);
       options.push({
         value: String(v),
         label: forbidden ? `${v} (TRUE — Forbidden by Vortox)` : `${v}`,
         isTrue,
         forbidden,
         tier,
-        recommendedReason: !isTrue && unrestricted ? 'Recommended false option' : null
+        recommendedReason: reason
       });
     }
-    return { kind: 'number', options, recommendedValue: pickRecommended(options), vortoxMustBeFalse, droisoned, allowOverride: true };
+    const rec = pickRecommended(options);
+    return { kind: 'number', options, recommendedValue: rec.val, recommendedReason: rec.reason, vortoxMustBeFalse, droisoned, allowOverride: true };
   };
 
-  if (roleId === 'chef') return makeNumericResult(computeChefPairs(state), 0, Math.max(1, state.seats.length - 1));
+  if (roleId === 'chef') {
+    const pairs = computeChefPairs(state);
+    return makeNumericResult(pairs, 0, Math.max(1, state.seats.length - 1), (v) =>
+      v === 0 ? '0 because no adjacent players register as Evil' : `${v} adjacent pair(s) of Evil-registering players`
+    );
+  }
 
   if (roleId === 'empath') {
     const neighbors = getAliveNeighbors(state, seat.seatIndex);
@@ -546,21 +579,36 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
       vals.clear();
       next.forEach((x) => vals.add(x));
     }
-    return makeNumericResult(Array.from(vals), 0, 2);
+    const nDesc = neighbors.map((n) => `${n.name} (${n.alignment})`).join(' & ');
+    return makeNumericResult(Array.from(vals), 0, 2, (v) => `${v} because alive neighbors are ${nDesc}`);
   }
 
-  if (roleId === 'clockmaker') return makeNumericResult(computeClockmakerDistances(state), 1, Math.max(1, Math.floor(state.seats.length / 2)));
+  if (roleId === 'clockmaker') {
+    return makeNumericResult(computeClockmakerDistances(state), 1, Math.max(1, Math.floor(state.seats.length / 2)), (v) =>
+      `${v} step(s) from Demon to nearest Minion`
+    );
+  }
 
   if (roleId === 'oracle') {
     const deadSeats = state.seats.filter((s) => !registersAsAlive(s));
-    return makeNumericResult(computeSumOfAlignments(state, deadSeats, 'evil'), 0, Math.max(0, deadSeats.length));
+    const evilNames = deadSeats.filter((s) => getPossibleRegistrations(state, s).alignments.has('evil')).map((s) => s.name);
+    return makeNumericResult(computeSumOfAlignments(state, deadSeats, 'evil'), 0, Math.max(0, deadSeats.length), (v) =>
+      evilNames.length ? `${v} dead evil (${evilNames.join(', ')})` : '0 dead evil players'
+    );
   }
 
-  if (roleId === 'chambermaid') return makeNumericResult([pickedSeats.filter((p) => p.wokeDueToOwnAbility).length], 0, 2);
+  if (roleId === 'chambermaid') {
+    const wokeNames = pickedSeats.filter((p) => p.wokeDueToOwnAbility).map((p) => p.name);
+    return makeNumericResult([wokeNames.length], 0, 2, (v) =>
+      wokeNames.length ? `${v} because ${wokeNames.join(' & ')} woke tonight` : '0 because neither picked player woke tonight'
+    );
+  }
 
   if (roleId === 'mathematician') {
-    const abnormalCount = state.seats.filter((s) => s.seatIndex !== seat.seatIndex && s.malfunctionedTonight).length;
-    return makeNumericResult([abnormalCount], 0, Math.max(0, state.seats.length - 1));
+    const abNames = state.seats.filter((s) => s.seatIndex !== seat.seatIndex && s.malfunctionedTonight).map((s) => s.name);
+    return makeNumericResult([abNames.length], 0, Math.max(0, state.seats.length - 1), (v) =>
+      abNames.length ? `${v} because ${abNames.join(', ')} malfunctioned` : '0 malfunctions tonight'
+    );
   }
 
   if (roleId === 'juggler') {
@@ -577,17 +625,20 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     }
     const vals = [];
     for (let x = minC; x <= maxC; x++) vals.push(x);
-    return makeNumericResult(vals, 0, Math.min(5, Math.max(0, guesses.length)));
+    return makeNumericResult(vals, 0, Math.min(5, Math.max(0, guesses.length)), (v) => `${v} matching Day 1 Juggler guess(es)`);
   }
 
   if (['flowergirl', 'towncrier', 'fortuneteller', 'seamstress', 'villageidiot'].includes(roleId)) {
     if (roleId === 'villageidiot') {
       let trueSet = new Set(['Good', 'Evil']);
+      let reasonTrue = 'Target alignment';
       if (pickedSeats.length === 1) {
-        const regs = getPossibleRegistrations(state, pickedSeats[0]);
+        const t = pickedSeats[0];
+        const regs = getPossibleRegistrations(state, t);
         trueSet = new Set();
         if (regs.alignments.has('good')) trueSet.add('Good');
         if (regs.alignments.has('evil')) trueSet.add('Evil');
+        reasonTrue = `${t.name} is ${t.alignment.toUpperCase()}${regs.alignments.size > 1 ? ' (can misregister)' : ''}`;
       }
       const opts = ['Good', 'Evil'].map((v) => {
         const isTrue = trueSet.has(v);
@@ -598,24 +649,37 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
           isTrue,
           forbidden,
           tier: isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey'),
-          recommendedReason: !isTrue && unrestricted ? 'Recommended false option' : null
+          recommendedReason: isTrue ? reasonTrue : (unrestricted ? `${droisonNote} — false option` : null)
         };
       });
-      return { kind: 'alignment', options: opts, recommendedValue: pickRecommended(opts), vortoxMustBeFalse, droisoned, allowOverride: true };
+      const rec = pickRecommended(opts);
+      return { kind: 'alignment', options: opts, recommendedValue: rec.val, recommendedReason: rec.reason, vortoxMustBeFalse, droisoned, allowOverride: true };
     }
 
     let trueSet = new Set(['Yes', 'No']);
+    let trueReason = 'Matches game state';
     if (roleId === 'fortuneteller' && pickedSeats.length === 2) {
       trueSet = computeFortuneTellerTruth(state, pickedSeats);
+      const rh = pickedSeats.find((p) => (p.reminders || []).some((r) => r.text === 'Red Herring'));
+      const dem = pickedSeats.find((p) => isDemonSeat(state, p));
+      const rec = pickedSeats.find((p) => getPossibleRegistrations(state, p).misregisteredTeams.has('demon'));
+      if (dem) trueReason = `Yes because ${dem.name} is the Demon`;
+      else if (rh) trueReason = `Yes because ${rh.name} is Red Herring`;
+      else if (rec) trueReason = `Yes possible because ${rec.name} can register as Demon`;
+      else trueReason = `No because neither ${pickedSeats[0].name} nor ${pickedSeats[1].name} is Demon or Red Herring`;
     } else if (roleId === 'seamstress' && pickedSeats.length === 2) {
       trueSet = computeSeamstressTruth(state, pickedSeats);
+      trueReason = `${pickedSeats[0].name} is ${pickedSeats[0].alignment}, ${pickedSeats[1].name} is ${pickedSeats[1].alignment}`;
     } else if (roleId === 'flowergirl') {
       const voted = state.dayState.nominationsToday.some((n) => n.demonVoted);
       trueSet = new Set([voted ? 'Yes' : 'No']);
+      trueReason = voted ? 'Yes because a Demon voted today' : 'No because no Demon voted today';
     } else if (roleId === 'towncrier') {
       const nommed = state.dayState.nominationsToday.some((n) => n.minionNominated);
       trueSet = new Set([nommed ? 'Yes' : 'No']);
+      trueReason = nommed ? 'Yes because a Minion nominated today' : 'No because no Minion nominated today';
     }
+
     const options = ['Yes', 'No'].map((v) => {
       const isTrue = trueSet.has(v);
       const forbidden = vortoxMustBeFalse && isTrue;
@@ -625,35 +689,41 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
         isTrue,
         forbidden,
         tier: isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey'),
-        recommendedReason: !isTrue && unrestricted ? 'Recommended false option' : null
+        recommendedReason: isTrue ? trueReason : (unrestricted ? `${droisonNote} — false option` : null)
       };
     });
-    return { kind: 'yesno', options, recommendedValue: pickRecommended(options), vortoxMustBeFalse, droisoned, allowOverride: true };
+    const rec = pickRecommended(options);
+    return { kind: 'yesno', options, recommendedValue: rec.val, recommendedReason: rec.reason, vortoxMustBeFalse, droisoned, allowOverride: true };
   }
 
   if (roleId === 'shugenja') {
-    const dirs = computeShugenjaDirections(state, seat);
+    const { out: dirs, cwDist, ccwDist } = computeShugenjaDirectionsDetailed(state, seat);
     const options = ['Clockwise', 'Anti-Clockwise'].map((d) => {
       const isTrue = dirs.has(d);
       const forbidden = vortoxMustBeFalse && isTrue;
+      const reason = isTrue
+        ? (cwDist === ccwDist ? `${d} (equidistant at ${cwDist} steps)` : `${d} (${Math.min(cwDist, ccwDist)} steps vs ${Math.max(cwDist, ccwDist)})`)
+        : (unrestricted ? `${droisonNote} — false direction` : null);
       return {
         value: d,
         label: forbidden ? `${d} (TRUE — Forbidden by Vortox)` : d,
         isTrue,
         forbidden,
-        tier: isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey')
+        tier: isTrue && !forbidden ? 'blue' : (unrestricted && !isTrue ? 'green' : 'grey'),
+        recommendedReason: reason
       };
     });
-    return { kind: 'direction', options, recommendedValue: pickRecommended(options), vortoxMustBeFalse, droisoned, allowOverride: true };
+    const rec = pickRecommended(options);
+    return { kind: 'direction', options, recommendedValue: rec.val, recommendedReason: rec.reason, vortoxMustBeFalse, droisoned, allowOverride: true };
   }
 
   if (roleId === 'general') {
     const opts = [
-      { value: 'Good', label: 'Good is winning (Thumbs Up)', isTrue: false, tier: 'blue' },
-      { value: 'Evil', label: 'Evil is winning (Thumbs Down)', isTrue: false, tier: 'grey' },
-      { value: 'Neither', label: 'Neither / Even (Thumb Sideways)', isTrue: false, tier: 'grey' }
+      { value: 'Good', label: 'Good is winning (Thumbs Up)', isTrue: false, tier: 'blue', recommendedReason: 'Storyteller judgment' },
+      { value: 'Evil', label: 'Evil is winning (Thumbs Down)', isTrue: false, tier: 'grey', recommendedReason: 'Storyteller judgment' },
+      { value: 'Neither', label: 'Neither / Even (Thumb Sideways)', isTrue: false, tier: 'grey', recommendedReason: 'Storyteller judgment' }
     ];
-    return { kind: 'general', options: opts, recommendedValue: 'Good', vortoxMustBeFalse, droisoned, allowOverride: true };
+    return { kind: 'general', options: opts, recommendedValue: 'Good', recommendedReason: 'Storyteller assessment of current game state', vortoxMustBeFalse, droisoned, allowOverride: true };
   }
 
   const validRoleTeams = roleId === 'washerwoman'
@@ -709,7 +779,7 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
         label: `${cdef?.name || cid}${isTrue ? ' ★' : ''}${reason ? ` (${reason})` : ''}`,
         team: cdef?.team,
         isTrue,
-        recommendedReason: !isTrue ? reason : null
+        recommendedReason: !isTrue ? reason : 'In play'
       };
     });
 
@@ -818,7 +888,7 @@ function computeSeamstressTruth(state, [a, b]) {
   return out;
 }
 
-function computeShugenjaDirections(state, seat) {
+function computeShugenjaDirectionsDetailed(state, seat) {
   const n = state.seats.length;
   let cwDist = Infinity;
   let ccwDist = Infinity;
@@ -831,7 +901,7 @@ function computeShugenjaDirections(state, seat) {
   const out = new Set();
   if (cwDist <= ccwDist) out.add('Clockwise');
   if (ccwDist <= cwDist) out.add('Anti-Clockwise');
-  return out;
+  return { out, cwDist, ccwDist };
 }
 
 export function buildSpyGrimSnapshot(state, useFakeIfAvailable = false) {

@@ -479,6 +479,32 @@ function runPostRealBagPrompts() {
     });
   }
 
+  if ((counts.lunatic || 0) > 0 && !s.seats.some((x) => x.trueCharacterId === 'lunatic')) {
+    const demonHolders = s.seats.filter((x) => getCharDef(s.script, x.trueCharacterId)?.team === 'demon');
+    if (demonHolders.length > 0) {
+      return openModal({
+        title: 'Pick Which Demon Holder is the Lunatic',
+        closeOnBackdrop: false,
+        bodyHtml: `<div class="bag-team-grid">${demonHolders.map((x) => `<button class="btn btn-warn" data-plun="${x.seatIndex}">${escapeHtml(x.name)} (${escapeHtml(getCharDef(s.script, x.trueCharacterId)?.name)})</button>`).join('')}</div>`,
+        onMount: (m) => {
+          m.querySelectorAll('[data-plun]').forEach((b) => {
+            b.onclick = () => {
+              store.commit((d) => {
+                const target = d.seats[Number(b.dataset.plun)];
+                target.perceivedCharacterId = target.trueCharacterId;
+                target.trueCharacterId = 'lunatic';
+                target.alignment = 'good';
+                target.reminders.push({ uid: `lun_${target.seatIndex}`, text: 'Is The Lunatic', sourceChar: 'lunatic', expires: 'permanent', color: '#eab308' });
+              });
+              closeModal();
+              runPostRealBagPrompts();
+            };
+          });
+        }
+      });
+    }
+  }
+
   if ((counts.marionette || 0) > 0 && !s.seats.some((x) => x.trueCharacterId === 'marionette')) {
     const demonSeats = s.seats.filter((x) => getCharDef(s.script, x.trueCharacterId)?.team === 'demon');
     const n = s.seats.length;

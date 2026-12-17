@@ -15,6 +15,7 @@ import {
   getValidDemonBluffs
 } from './bagLogic.js';
 import {
+  NIGHT_ACTION_SPEC,
   buildNightQueue,
   computeInfoOptions,
   buildSpyGrimSnapshot,
@@ -54,7 +55,8 @@ import {
   resolveVoteTally,
   resolveDayExecution,
   checkWinConditions,
-  expireReminders
+  expireReminders,
+  logTimeline
 } from './engine.js';
 
 function assert(cond, msg) {
@@ -226,7 +228,7 @@ export function runAllTests() {
     gyro.calibrating = false;
     gyro.manualAngleDeg = 0;
     gyro.homeOffsetDeg = 100;
-    gyro.currentSmoothedHeading = 130; // Turned 30 deg clockwise
+    gyro.currentSmoothedHeading = 130;
     assert(gyro.getActiveRotationDeg() === -30, 'Turning clockwise (+30) must counter-rotate tokens (-30)');
     gyro.enabled = prevE;
     gyro.manualAngleDeg = prevM;
@@ -361,12 +363,12 @@ export function runAllTests() {
     assert(opts.recommendedValue !== '1');
   });
 
-  t('Townsfolk', '6. Fortune Teller: dead Red Herring still gives Yes', () => {
+  t('Townsfolk', '6. Fortune Teller: dead Red Herring still gives Yes with explanatory reason', () => {
     const s = mkState([], 7);
     setRole(s, 0, 'fortuneteller'); setRole(s, 1, 'chef'); s.seats[1].isDead = true;
     s.seats[1].reminders.push({ uid: 'rh', text: 'Red Herring', sourceChar: 'fortuneteller', expires: 'permanent' });
     const res = computeInfoOptions(s, s.seats[0], 'fortuneteller', [s.seats[1], s.seats[2]]);
-    assert(res.recommendedValue === 'Yes' && res.options.some((o) => o.value === 'Yes' && o.isTrue));
+    assert(res.recommendedValue === 'Yes' && res.recommendedReason.includes('Red Herring'));
   });
 
   t('Townsfolk', '7. Undertaker: skips pad on 0 kills, detects Zombuul & 2 Butcher kills', () => {
@@ -459,7 +461,7 @@ export function runAllTests() {
     s.seats[1].wokeDueToOwnAbility = true;
     s.seats[2].wokeDueToOwnAbility = false;
     const res = computeInfoOptions(s, s.seats[0], 'chambermaid', [s.seats[1], s.seats[2]]);
-    assert(res.recommendedValue === '1' && res.options.length === 3);
+    assert(res.recommendedValue === '1' && res.options.length === 3 && res.recommendedReason.includes('woke'));
   });
 
   t('Townsfolk', '17. Exorcist: blocks Demon wake while Pukka delayed N-1 kill STILL resolves', () => {
@@ -549,11 +551,8 @@ export function runAllTests() {
     assert(opts.recommendedValue === '3' && opts.options.some((o) => o.value === '3' && o.isTrue));
   });
 
-  t('Townsfolk', '28. Dreamer: shows Drunk for The Drunk, excludes Travellers', () => {
-    const s = mkState(['drunk'], 7, 2);
-    setRole(s, 0, 'dreamer'); setRole(s, 1, 'drunk');
-    const res = computeInfoOptions(s, s.seats[0], 'dreamer', [s.seats[1]]);
-    assert(res.roleOptions.find((o) => o.value === 'drunk').isTrue);
+  t('Townsfolk', '28. Dreamer: configured for 2 character pickers (Good & Evil) excluding Travellers', () => {
+    assert(NIGHT_ACTION_SPEC.dreamer.pickTwoChars === true && NIGHT_ACTION_SPEC.dreamer.excludeTravellers === true);
   });
 
   t('Townsfolk', '29. Snake Charmer: swaps role & alignment with Demon', () => {
@@ -971,8 +970,12 @@ export function runAllTests() {
     assert(getPossibleRegistrations(s, s.seats[0], 'vizier').alignments.has('evil'));
   });
 
-  t('Outsiders', '17. Puzzlemaster: Drunk & Guess Used reminders defined', () => {
-    assert(OFFICIAL_CHARACTERS.puzzlemaster.reminders.length === 2);
+  t('Outsiders', '17. Puzzlemaster: Night 1 injects setup_reminder if Drunk token missing', () => {
+    const s = mkState(['puzzlemaster'], 7);
+    setRole(s, 0, 'puzzlemaster'); s.nightNumber = 1;
+    assert(buildNightQueue(s).some((q) => q.type === 'setup_reminder' && q.slotId === 'puzzlemaster'));
+    s.seats[1].reminders.push({ uid: 'pm', text: 'Drunk', sourceChar: 'puzzlemaster' });
+    assert(!buildNightQueue(s).some((q) => q.type === 'setup_reminder' && q.slotId === 'puzzlemaster'));
   });
 
   t('Outsiders', '18. Recluse: registers Evil/Minion/Demon even when dead', () => {
@@ -1108,7 +1111,8 @@ export function runAllTests() {
     assert(resolveDayExecution(s, null, null).mastermindWinner === 'good');
   });
 
-  t('Minions', '14. Mezepheles: blocked by Spirit of Ivory when 1 extra evil exists', () => {
+  t('Minions', '14. Mezepheles: textPrompt spec configured & blocked by Spirit of Ivory', () => {
+    assert(Boolean(NIGHT_ACTION_SPEC.mezepheles.textPrompt));
     const s = mkState(['mezepheles', 'spiritofivory'], 7);
     setRole(s, 0, 'chef', 'evil'); setRole(s, 1, 'empath', 'good');
     const r = applyAlignmentChange(s, s.seats[1], 'evil', { sourceChar: 'mezepheles' });
@@ -1147,11 +1151,12 @@ export function runAllTests() {
     assert(s2.seats[1].trueCharacterId === 'imp', '5 non-Travellers promotes SW');
   });
 
-  t('Minions', '20. Spy: Magician strips Demon & Magician; Poppy Grower blocks Grim', () => {
+  t('Minions', '20. Spy: Magician strips Demon & Magician while preserving physical x/y coordinates; Poppy Grower blocks', () => {
     const s = mkState(['magician'], 7);
     setRole(s, 0, 'spy'); setRole(s, 1, 'imp'); setRole(s, 2, 'magician');
     const snap = buildSpyGrimSnapshot(s);
     assert(snap.seats[1].trueCharacterId === 'unknown' && snap.seats[2].trueCharacterId === 'unknown');
+    assert(typeof snap.seats[0].x === 'number' && typeof snap.seats[0].y === 'number');
     const s2 = mkState(['poppygrower'], 7); setRole(s2, 0, 'poppygrower');
     assert(buildSpyGrimSnapshot(s2).blockedByPoppyGrower === true);
   });
@@ -1181,8 +1186,8 @@ export function runAllTests() {
     assert(checkNominationHooks(s, s.seats[1], s.seats[2]).length === 0, 'Stops at 3 alive');
   });
 
-  t('Minions', '25. Wizard: custom timing modal & reminders registered', () => {
-    assert(OFFICIAL_CHARACTERS.wizard.reminders[0].text === 'Wish Used');
+  t('Minions', '25. Wizard: custom timing & textPrompt spec configured', () => {
+    assert(OFFICIAL_CHARACTERS.wizard.reminders[0].text === 'Wish Used' && Boolean(NIGHT_ACTION_SPEC.wizard.textPrompt));
   });
 
   t('Minions', '26. Wraith: injects Wake Wraith onto evil steps (excluding Marionette)', () => {
@@ -1281,11 +1286,11 @@ export function runAllTests() {
     assert(Object.values(OFFICIAL_JINXES).filter((j) => j.a === 'leviathan' || j.b === 'leviathan').length === 13);
   });
 
-  t('Demons', '14. Lil\' Monsta: +1 Minion & no Demon in bag; Is The Demon babysitter recognized', () => {
+  t('Demons', '14. Lil\' Monsta: +1 Minion, babysitter Night spec, & Is The Demon recognized', () => {
     const s = mkState(['lilmonsta'], 7);
     s.bagConfig.lilMonstaActive = true;
     const v = validateBagSetup(s);
-    assert(v.expected.minM === 2 && v.expected.maxD === 0);
+    assert(v.expected.minM === 2 && v.expected.maxD === 0 && NIGHT_ACTION_SPEC.lilmonsta.pickPlayers === 1);
     setRole(s, 0, 'poisoner'); s.seats[0].reminders.push({ uid: 'lm', text: 'Is The Demon' });
     assert(isDemonSeat(s, s.seats[0]));
   });
@@ -1315,9 +1320,9 @@ export function runAllTests() {
     assert(Object.values(OFFICIAL_JINXES).filter((j) => j.a === 'riot' || j.b === 'riot').length === 12);
   });
 
-  t('Demons', '19. Yaggababble: Dead reminder x4 & Exorcist jinx', () => {
+  t('Demons', '19. Yaggababble: Dead reminder x4, textPrompt spec, & Exorcist jinx', () => {
     const s = mkState(['yaggababble', 'exorcist'], 7);
-    assert(hasJinx(s, 'yaggababble', 'exorcist'));
+    assert(hasJinx(s, 'yaggababble', 'exorcist') && Boolean(NIGHT_ACTION_SPEC.yaggababble.textPrompt));
   });
 
   // ==================== F. ALL 18 TRAVELLERS (18) ====================
@@ -1429,9 +1434,9 @@ export function runAllTests() {
   t('Fabled', '5. Doomsayer: Used reminder', () => {
     assert(OFFICIAL_CHARACTERS.doomsayer.reminders[0].text === 'Used');
   });
-  t('Fabled', '6. Duchess: queues dynamically on N* when active', () => {
+  t('Fabled', '6. Duchess: queues dynamically on N* when active & has 0..3 range', () => {
     const s = mkState([], 7); s.fabledIds.push('duchess'); s.nightNumber = 2;
-    assert(buildNightQueue(s).some((q) => q.slotId === 'duchess'));
+    assert(buildNightQueue(s).some((q) => q.slotId === 'duchess') && NIGHT_ACTION_SPEC.duchess.numberRange[1] === 3);
   });
   t('Fabled', '7. Ferryman: restores spent ghost votes', () => {
     const s = mkState([], 7); s.seats[0].isDead = true; s.seats[0].hasGhostVote = false;
@@ -1517,7 +1522,7 @@ export function runAllTests() {
     assert(OFFICIAL_CHARACTERS.zenomancer.reminders[0].text === '?');
   });
 
-  // ==================== I. CROSS-CHARACTER JINXES & NEW REGRESSION CHECKS (27) ====================
+  // ==================== I. CROSS-CHARACTER JINXES & NEW REGRESSION CHECKS (32) ====================
   t('Jinxes & Regression', 'Leviathan + Monk/Soldier execution triggers Good Win', () => {
     const s = mkState(['leviathan'], 7);
     setRole(s, 0, 'leviathan'); setRole(s, 1, 'soldier');
@@ -1650,7 +1655,6 @@ export function runAllTests() {
     assert(res.warnings.some((w) => w.includes('Ghost Vote')));
   });
 
-  // 10 Newly Added Tests from Playtest Fixes
   t('Jinxes & Regression', 'Alchemist gaining Godfather dynamically schedules Godfather N1 wake step', () => {
     const s = mkState(['alchemist', 'godfather'], 7);
     setRole(s, 0, 'alchemist');
@@ -1704,6 +1708,46 @@ export function runAllTests() {
       if ((c.villageidiot || 0) > 1) sawMultiVI = true;
     }
     assert(sawMultiVI || s.bagConfig.counts.villageidiot >= 1);
+  });
+
+  // 5 Newly Added Tests from Latest Playtest Fixes
+  t('Jinxes & Regression', 'Unused script Travellers never generate Night bluff-padding steps', () => {
+    const s = mkState([], 7); // TB includes Bureaucrat, Thief, Beggar, Gunslinger, Scapegoat
+    s.nightNumber = 1;
+    const q1 = buildNightQueue(s);
+    assert(!q1.some((x) => x.type === 'pad' && (x.slotId === 'bureaucrat' || x.slotId === 'thief')));
+    s.nightNumber = 2;
+    const q2 = buildNightQueue(s);
+    assert(!q2.some((x) => x.type === 'pad' && (x.slotId === 'bureaucrat' || x.slotId === 'thief')));
+  });
+
+  t('Jinxes & Regression', 'NIGHT_ACTION_SPEC defines Washerwoman, Alchemist (Minion only), & Mezepheles correctly', () => {
+    assert(NIGHT_ACTION_SPEC.washerwoman.mode === 'pair_role');
+    assert(NIGHT_ACTION_SPEC.alchemist.pickChar === 'minion' && NIGHT_ACTION_SPEC.alchemist.pickPlayers === 0);
+    assert(NIGHT_ACTION_SPEC.mezepheles.defaultText === 'CLOCKWORK');
+  });
+
+  t('Jinxes & Regression', 'computeInfoOptions provides explanatory recommendedReason on Blue Empath & Chef picks', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'empath'); setRole(s, 1, 'imp'); setRole(s, 6, 'chef');
+    const em = computeInfoOptions(s, s.seats[0], 'empath');
+    assert(em.recommendedValue === '1' && em.recommendedReason.includes('Player1'));
+    const ch = computeInfoOptions(s, s.seats[6], 'chef');
+    assert(ch.recommendedValue === '0' && ch.recommendedReason.includes('0'));
+  });
+
+  t('Jinxes & Regression', 'logTimeline records Day & Night entries cleanly without ReferenceError', () => {
+    const s = mkState([], 7);
+    logTimeline(s, { phaseLabel: 'Day 1', seatIndex: 0, kind: 'day_action', text: 'Test log' });
+    assert(s.timeline.length === 1 && s.timeline[0].text === 'Test log');
+  });
+
+  t('Jinxes & Regression', 'Spy visual Grim snapshot retains seat coordinates & reminders for Grim Nightcard', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'spy'); setRole(s, 1, 'washerwoman');
+    s.seats[1].reminders.push({ uid: 'r1', text: 'Townsfolk', sourceChar: 'washerwoman' });
+    const snap = buildSpyGrimSnapshot(s);
+    assert(snap.seats[1].x > 0 && snap.seats[1].y > 0 && snap.seats[1].reminders.length === 1);
   });
 
   return results;

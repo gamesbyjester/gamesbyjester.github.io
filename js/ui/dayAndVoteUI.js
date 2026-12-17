@@ -3,6 +3,7 @@ import { getCharDef } from '../scriptLoader.js';
 import { getSettings, uid } from '../storage.js';
 import { unlockAudio, playTimerAlarm, wakeLock } from '../hardware.js';
 import {
+  isActuallyAlive,
   registersAsAlive,
   hasAbility,
   checkNominationHooks,
@@ -16,10 +17,11 @@ import {
   attemptKill,
   expireReminders,
   isClosedEyesVotingActive,
-  isFabledActive
+  isFabledActive,
+  logTimeline
 } from '../engine.js';
 import { generateGrimReveal } from '../revealGenerator.js';
-import { registerScreen, navigate, showToast, openModal, closeModal, escapeHtml } from './router.js';
+import { registerScreen, navigate, showToast, openModal, closeModal, confirmPopup, escapeHtml } from './router.js';
 import { openEndGameModal } from './grimCanvas.js';
 
 let timerInterval = null;
@@ -100,7 +102,6 @@ function renderDayScreen(root) {
             <button id="d-to-grim" class="btn btn-sm btn-ghost">← Grimoire</button>
           </div>
 
-          <!-- Visual Mini-Grim Nomination Picker + Synced Dropdowns -->
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
             <div>
               <small class="muted">Tap circle: 1st = Nominator (Blue), 2nd = Nominee (Red)</small>
@@ -173,7 +174,6 @@ function renderDayScreen(root) {
       </aside>
     `;
 
-    // Populate Mini-Grim Nomination Circle
     const nomGrim = layout.querySelector('#day-nom-grim');
     if (nomGrim) {
       const n = s.seats.length;
@@ -401,7 +401,6 @@ function renderDayScreen(root) {
   root.appendChild(layout);
 }
 
-// Swipe Voting registers swipes ANYWHERE on the screen!
 function renderSwipeVoteScreen(root) {
   const s = store.state;
   if (!s || !activeVoteContext) return navigate('day');
@@ -469,8 +468,28 @@ function renderSwipeVoteScreen(root) {
       );
     }
 
+    const curS = store.state;
+    const vizierActive = !isExile && tally.goodVoted && curS.seats.some((x) => x.trueCharacterId === 'vizier' && isActuallyAlive(x) && hasAbility(curS, x, 'vizier'));
+    const gunslingerFirst = !isExile && curS.dayState.nominationsToday.length === 1 && curS.seats.some((x) => x.trueCharacterId === 'gunslinger' && isActuallyAlive(x) && hasAbility(curS, x, 'gunslinger'));
+
     activeVoteContext = null;
     navigate('day');
+
+    if (vizierActive) {
+      confirmPopup('Vizier Ability', `Good voted on ${nominee.name}! Does the Vizier force immediate execution?`, () => {
+        let win = null;
+        store.commit((d) => {
+          const res = resolveDayExecution(d, d.seats[nomineeIdx], d.seats[nominatorIdx]);
+          const wt = res.outcomes.find((o) => o.type === 'WIN_TRIGGER');
+          if (wt) win = { team: wt.team, reason: wt.reason };
+          else win = checkWinConditions(d, { endOfDay: true });
+        });
+        if (win) openEndGameModal(win);
+        else navigate('night');
+      });
+    } else if (gunslingerFirst) {
+      showToast('Gunslinger is in play and may kill a player who just voted (log in + Log Day Event).', 4000);
+    }
   };
 
   let startY = 0;
@@ -527,29 +546,58 @@ function renderSwipeVoteScreen(root) {
   root.appendChild(screen);
 }
 
-// Script-filtered Day Event Logger (with Show All toggle & NO "(Actor)" tag!)
+// Comprehensive Script-Filtered Day Event Logger (all Day-acting characters/Fabled/Loric!)
 function openDayEventLoggerModal() {
   const s = store.state;
   let showAll = false;
 
   const ALL_DAY_EVENTS = [
-    { id: 'slayer', role: 'slayer', label: 'Slayer Shot (Resolves Kill!)' },
+    { id: 'slayer', role: 'slayer', label: 'Slayer Shot (Resolves Kill)' },
     { id: 'gossip', role: 'gossip', label: 'Gossip Public Statement' },
-    { id: 'savant', role: 'savant', label: 'Savant Visit' },
-    { id: 'artist', role: 'artist', label: 'Artist Question' },
-    { id: 'fisherman', role: 'fisherman', label: 'Fisherman Advice' },
-    { id: 'juggler', role: 'juggler', label: 'Juggler Guesses' },
-    { id: 'tinker', role: 'tinker', label: 'Kill Tinker Now' },
-    { id: 'yaggababble', role: 'yaggababble', label: 'Yaggababble Phrase (+1)' },
-    { id: 'psychopath', role: 'psychopath', label: 'Psychopath Day Kill' },
+    { id: 'savant', role: 'savant', label: 'Savant Private Visit' },
+    { id: 'artist', role: 'artist', label: 'Artist Yes/No Question' },
+    { id: 'fisherman', role: 'fisherman', label: 'Fisherman Advice Visit' },
+    { id: 'juggler', role: 'juggler', label: 'Juggler Day-1 Guesses' },
+    { id: 'alsaahir', role: 'alsaahir', label: 'Alsaahir Public Evil Guess' },
+    { id: 'amnesiac', role: 'amnesiac', label: 'Amnesiac Ability Guess' },
+    { id: 'cultleader', role: 'cultleader', label: 'Cult Leader Form Cult Vote' },
+    { id: 'mutant', role: 'mutant', label: 'Mutant Madness Execution' },
+    { id: 'cerenovus', role: 'cerenovus', label: 'Cerenovus Madness Execution' },
+    { id: 'harpy', role: 'harpy', label: 'Harpy Madness Kill' },
+    { id: 'goblin', role: 'goblin', label: 'Goblin Publicly Claimed' },
+    { id: 'mezepheles', role: 'mezepheles', label: 'Mezepheles Secret Word Spoken' },
+    { id: 'puzzlemaster', role: 'puzzlemaster', label: 'Puzzlemaster Guesses Drunk' },
     { id: 'damsel', role: 'damsel', label: 'Minion Guesses Damsel' },
-    { id: 'bigwig', role: 'bigwig', label: 'Big Wig Kill Defender (Non-Exec)' },
+    { id: 'klutz', role: 'klutz', label: 'Klutz Death Pick' },
+    { id: 'moonchild', role: 'moonchild', label: 'Moonchild Death Pick' },
+    { id: 'tinker', role: 'tinker', label: 'Kill Tinker Now' },
+    { id: 'psychopath', role: 'psychopath', label: 'Psychopath Day Kill' },
+    { id: 'wizard', role: 'wizard', label: 'Wizard Wish Made' },
+    { id: 'yaggababble', role: 'yaggababble', label: 'Yaggababble Phrase Spoken (+1)' },
+    { id: 'cacklejack', role: 'cacklejack', label: 'Cacklejack Picks Immune (Not Me)' },
+    { id: 'gangster', role: 'gangster', label: 'Gangster Neighbor Kill' },
     { id: 'matron', role: 'matron', label: 'Matron Swap Seats' },
+    { id: 'gunslinger', role: 'gunslinger', label: 'Gunslinger Kill Voter' },
+    { id: 'butcher', role: 'butcher', label: 'Butcher 2nd Nomination' },
+    { id: 'judge', role: 'judge', label: 'Judge Force Pass/Fail' },
+    { id: 'doomsayer', role: 'doomsayer', label: 'Doomsayer Alignment Sacrifice' },
+    { id: 'duchess', role: 'duchess', label: 'Duchess Visitor Signup' },
+    { id: 'fiddler', role: 'fiddler', label: 'Fiddler Endgame Duel' },
+    { id: 'hellslibrarian', role: 'hellslibrarian', label: 'Hell\'s Librarian Penalty' },
+    { id: 'angel', role: 'angel', label: 'Angel Something Bad' },
+    { id: 'bigwig', role: 'bigwig', label: 'Big Wig Kill Defender (Non-Exec)' },
+    { id: 'godofug', role: 'godofug', label: 'Pass God of Ug Hat' },
+    { id: 'zenomancer', role: 'zenomancer', label: 'Zenomancer Goal Achieved' },
     { id: 'note', role: null, label: 'General Day Note' }
   ];
 
   const draw = () => {
-    const activeIds = new Set([...(s.script.charIds || []), ...(s.fabledIds || []), ...(s.loricIds || [])]);
+    const activeIds = new Set([
+      ...(s.script.charIds || []),
+      ...(s.fabledIds || []),
+      ...(s.loricIds || []),
+      ...s.seats.map((x) => x.trueCharacterId).filter(Boolean)
+    ]);
     const filtered = showAll ? ALL_DAY_EVENTS : ALL_DAY_EVENTS.filter((e) => !e.role || activeIds.has(e.role));
 
     openModal({
@@ -591,6 +639,7 @@ function openDayEventLoggerModal() {
           store.commit((d) => {
             const actorSeat = d.seats[seatIdx];
             const targetSeat = tgtIdx != null ? d.seats[tgtIdx] : null;
+
             if (type === 'yaggababble') d.nightState.yaggababblePhrasesToday += 1;
             if (type === 'tinker') {
               attemptKill(d, actorSeat, { cause: 'tinker' });
@@ -599,15 +648,31 @@ function openDayEventLoggerModal() {
               const res = resolveSlayerShot(d, actorSeat, targetSeat);
               res.events.forEach((ev) => showToast(ev.message));
               winCheck = checkWinConditions(d);
-            } else if (type === 'psychopath' && targetSeat) {
-              attemptKill(d, targetSeat, { cause: 'psychopath', sourceSeat: actorSeat });
+            } else if ((type === 'psychopath' || type === 'gangster' || type === 'gunslinger' || type === 'doomsayer' || type === 'harpy') && targetSeat) {
+              attemptKill(d, targetSeat, { cause: type, sourceSeat: actorSeat });
+              winCheck = checkWinConditions(d);
+            } else if (type === 'mutant' || type === 'cerenovus') {
+              resolveDayExecution(d, actorSeat, actorSeat);
               winCheck = checkWinConditions(d);
             } else if (type === 'bigwig' && targetSeat) {
               bigWigKillDefender(d, targetSeat);
               winCheck = checkWinConditions(d);
             } else if (type === 'matron' && targetSeat) {
               matronSwapSeats(d, seatIdx, tgtIdx);
+            } else if (type === 'goblin') {
+              actorSeat.reminders.push({ uid: `gob_${Date.now()}`, text: 'Claimed', sourceChar: 'goblin', expires: 'dusk', color: '#ef4444' });
+            } else if (type === 'mezepheles' && targetSeat) {
+              targetSeat.reminders.push({ uid: `mez_${Date.now()}`, text: 'Turns Evil', sourceChar: 'mezepheles', expires: 'permanent', color: '#ef4444' });
+            } else if (type === 'cacklejack' && targetSeat) {
+              targetSeat.reminders.push({ uid: `cack_${Date.now()}`, text: 'Not Me', sourceChar: 'cacklejack', expires: 'dawn', color: '#eab308' });
+            } else if (type === 'godofug' && targetSeat) {
+              for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.text !== 'Ug Hat');
+              targetSeat.reminders.push({ uid: `ug_${Date.now()}`, text: 'Ug Hat', sourceChar: 'godofug', expires: 'permanent', color: '#a855f7' });
+            } else if (type === 'artist' || type === 'fisherman' || type === 'puzzlemaster' || type === 'wizard') {
+              const label = type === 'wizard' ? 'Wish Used' : type === 'puzzlemaster' ? 'Guess Used' : 'No Ability';
+              actorSeat.reminders.push({ uid: `${type}_${Date.now()}`, text: label, sourceChar: type, expires: 'permanent', color: '#3b82f6' });
             }
+
             const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${actorSeat?.name}${targetSeat ? ` -> ${targetSeat.name}` : ''}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
             d.dayState.dayEvents.push(summary);
             logTimeline(d, { phaseLabel: `Day ${d.dayNumber}`, seatIndex: seatIdx, kind: 'day_action', text: summary });

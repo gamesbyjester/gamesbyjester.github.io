@@ -16,7 +16,7 @@ import {
   clearActiveSession,
   uid
 } from '../storage.js';
-import { registersAsAlive, recomputeAuras, applyAlignmentChange } from '../engine.js';
+import { registersAsAlive, recomputeAuras, applyAlignmentChange, logTimeline } from '../engine.js';
 import { buildGameHistoryRecord } from '../stats.js';
 import { openBluffsPromptModal } from './bagUI.js';
 import { registerScreen, navigate, showToast, openModal, closeModal, confirmPopup, escapeHtml } from './router.js';
@@ -33,7 +33,6 @@ function renderGrimScreen(root) {
   if (!state) return navigate('menu');
   const isPlayerMode = state.mode === 'player';
 
-  // Always clear root so direct re-renders (Move Mode / Gyro toggles) immediately replace DOM!
   root.innerHTML = '';
 
   const layout = document.createElement('div');
@@ -196,7 +195,6 @@ function renderGrimScreen(root) {
       token.appendChild(roleEl);
       mount.appendChild(token);
 
-      // Clickable Reminder Tokens on Grim!
       if ((seat.reminders || []).length > 0) {
         const cluster = document.createElement('div');
         cluster.className = 'reminder-cluster';
@@ -661,11 +659,24 @@ export function openSeatInspectorModal(seatIndex) {
           const t = d.seats[seatIndex];
           t.isDead = !t.isDead;
           t.registersAsDead = false;
+          const whenLabel = `D${d.dayNumber}/N${d.nightNumber}`;
           if (t.isDead) {
             t.hasGhostVote = true;
-            t.deathHistory.push(`Killed manually D${d.dayNumber}/N${d.nightNumber}`);
+            t.deathHistory.push(`Killed manually ${whenLabel}`);
+            logTimeline(d, {
+              seatIndex: t.seatIndex,
+              kind: 'death',
+              text: `${t.name} (${getCharDef(d.script, t.trueCharacterId)?.name || 'Unknown'}) died (${whenLabel}).`,
+              maskedText: `${t.name} died (${whenLabel}) — we'll reveal their role later.`
+            });
           } else {
-            t.deathHistory.push(`Resurrected manually D${d.dayNumber}/N${d.nightNumber}`);
+            t.deathHistory.push(`Resurrected manually ${whenLabel}`);
+            logTimeline(d, {
+              seatIndex: t.seatIndex,
+              kind: 'resurrection',
+              text: `${t.name} (${getCharDef(d.script, t.trueCharacterId)?.name || 'Unknown'}) was resurrected (${whenLabel}).`,
+              maskedText: `${t.name} returned to life (${whenLabel}).`
+            });
           }
           recomputeAuras(d);
         });

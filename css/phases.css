@@ -179,6 +179,16 @@
   overflow-y: auto;
 }
 
+.night-reason-banner {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  color: #dbeafe;
+}
+
 .night-option-pill {
   padding: 6px 10px;
   border-radius: 8px;
@@ -235,7 +245,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: 18px 24px 14px 24px;
+  padding: 14px 20px 12px 20px;
   text-align: center;
 }
 
@@ -290,6 +300,41 @@
   gap: 18px;
 }
 .nightcard-icons-row img { width: 88px; height: 88px; }
+
+/* Spy / Widow Physical-Shaped Visual Grimoire Nightcard */
+.grim-nightcard-stage {
+  position: relative;
+  width: min(760px, 94vw);
+  height: min(350px, 72vh);
+  border: 1px dashed rgba(148, 163, 184, 0.2);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(30, 41, 59, 0.3) 0%, #000 80%);
+}
+
+.grim-nightcard-token {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  pointer-events: none;
+}
+.grim-nightcard-token .token-disc {
+  width: 40px;
+  height: 40px;
+}
+.grim-nightcard-token .token-icon {
+  width: 30px;
+  height: 30px;
+}
+.grim-nightcard-token .token-name {
+  font-size: 10px;
+}
+.grim-nightcard-token .token-role-label {
+  font-size: 8.5px;
+}
 
 .slide-track {
   position: relative;
