@@ -14,6 +14,7 @@ import {
   getSeatAbilities,
   seatHasCharacterOrAbility,
   getPossibleRegistrations,
+  getAliveNeighbors,
   getRegistersAliveTotal
 } from './engine.js';
 
@@ -362,7 +363,6 @@ export function buildNightQueue(state) {
       continue;
     }
 
-    // Special non-player-wake ST slots
     if (slotId === 'lilmonsta') {
       const lmActive = Boolean(
         state.bagConfig?.lilMonstaActive ||
@@ -413,7 +413,6 @@ export function buildNightQueue(state) {
     }
 
     if (slotId === 'leviathan') {
-      // Handled pre-Dawn & on Dawn card so it doesn't appear after Dawn
       continue;
     }
 

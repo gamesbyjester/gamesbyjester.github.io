@@ -1768,7 +1768,7 @@ export function runAllTests() {
     }
   });
 
-  // ==================== J. AUDIT FIXES & COVERAGE (22) ====================
+  // ==================== J. AUDIT FIXES & COVERAGE (23) ====================
   t('Audit Fixes', 'Grandmother skips Night 2+ wake & pad, but wakes once if converted mid-game', () => {
     const s = mkState([], 7, 1);
     setRole(s, 0, 'grandmother');
@@ -1978,6 +1978,20 @@ export function runAllTests() {
     const mario = bagTokens.find((x) => x.trueId === 'marionette');
     assert(mario && !(s.bagConfig.counts[mario.perceivedId] > 0));
     assert(bagTokens.some((x) => x.bountyHunterEvil === true && x.alignment === 'evil'));
+  });
+
+  t('Audit Fixes', 'Fearmonger target loses regardless of Fearmonger alignment (Evil target -> Good wins)', () => {
+    const s = mkState(['fearmonger', 'alchemist'], 7);
+    setRole(s, 0, 'fearmonger'); setRole(s, 1, 'imp');
+    s.seats[1].reminders.push({ uid: 'fr1', text: 'Fear', sourceChar: 'fearmonger' });
+    const res1 = resolveDayExecution(s, s.seats[1], s.seats[0]);
+    assert(res1.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'good'));
+
+    setRole(s, 2, 'alchemist'); s.seats[2].gainedAbilityIds = ['fearmonger'];
+    setRole(s, 3, 'chef');
+    s.seats[3].reminders.push({ uid: 'fr2', text: 'Fear', sourceChar: 'fearmonger' });
+    const res2 = resolveDayExecution(s, s.seats[3], s.seats[2]);
+    assert(res2.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'evil'));
   });
 
   return results;

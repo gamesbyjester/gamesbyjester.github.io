@@ -1323,7 +1323,7 @@ export function resolveDayExecution(state, nomineeSeat, nominatorSeat) {
 
   if (nominatorSeat && seatHasCharacterOrAbility(state, nominatorSeat, 'fearmonger') && hasAbility(state, nominatorSeat, 'fearmonger') &&
       (nomineeSeat.reminders || []).some((r) => r.text === 'Fear')) {
-    const loseTeam = nominatorSeat.alignment;
+    const loseTeam = nomineeSeat.alignment;
     const win = applyHereticInversion(state, {
       team: loseTeam === 'good' ? 'evil' : 'good',
       reason: `Fearmonger executed their target (${nomineeSeat.name})!`

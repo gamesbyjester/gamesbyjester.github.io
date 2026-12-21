@@ -150,8 +150,8 @@ function renderNightScreen(root) {
   let customOverrideText = '';
   let sailorDrunkSelf = true;
   let innkeeperDrunkPos = 0;
-  let kazaliAssignments = {}; // { [seatIndex]: minionCharId }
-  let hatterDraft = {};       // { [seatIndex]: newCharId }
+  let kazaliAssignments = {};
+  let hatterDraft = {};
 
   const container = document.createElement('div');
   container.className = 'night-console';
@@ -414,7 +414,6 @@ function renderNightScreen(root) {
         activeHintsRes = seat && spec.useHints ? computeInfoOptions(state, seat, step.slotId, pickedSeats) : infoRes;
         const demonKillBlocked = ns.demonNoKillTonight || isPrincessBlockingDemonKill(state);
 
-        // Special Night 1 / 2 / 3 branching for Kazali, Lord of Typhon, Summoner, Boffin, Cult Leader, Ojo, Po, Shabaloth
         const isKazaliN1 = step.slotId === 'kazali' && state.nightNumber === 1 && !step.isSimulated;
         const isTyphonN1 = step.slotId === 'lordoftyphon' && state.nightNumber === 1 && !step.isSimulated;
         const isSummoner = step.slotId === 'summoner' && !step.isSimulated;
@@ -423,7 +422,7 @@ function renderNightScreen(root) {
         if (isKazaliN1 || isTyphonN1) {
           mainHtml = renderEvilSetupDemonN1Html(state, step, seat, isTyphonN1, pickedSeatIndices, kazaliAssignments);
         } else if (isSummoner && (state.nightNumber === 1 || (state.nightNumber === 2 && !selectedCharId))) {
-          mainHtml = renderSummonerEarlyNightHtml(state, step, seat, isAlchSummoner, pickedSeatIndices, selectedCharId);
+          mainHtml = renderSummonerEarlyNightHtml(state, step, seat, isAlchSummoner);
         } else {
           const effectivePickPlayers = step.slotId === 'po'
             ? (ns.poCharged ? 3 : 1)
@@ -590,24 +589,21 @@ function renderNightScreen(root) {
 
     container.querySelector('#n-next')?.addEventListener('click', advanceStep);
 
-    // Bind Fabled & ST Decision controls
     if (step.type === 'fabled') {
-      bindFabledStepHandlers(container, state, step, selectedInfoVal, (v) => { selectedInfoVal = v; draw(); }, advanceStep, draw);
+      bindFabledStepHandlers(container, state, step, selectedInfoVal, (v) => { selectedInfoVal = v; draw(); });
     } else if (step.type === 'st_decision') {
       bindStDecisionHandlers(
-        container, state, step, pickedSeatIndices, selectedCharId, kazaliAssignments, hatterDraft,
+        container, state, step, pickedSeatIndices, selectedCharId, hatterDraft,
         (nextPicks) => { pickedSeatIndices = nextPicks; draw(); },
         (nextChar) => { selectedCharId = nextChar; draw(); },
         advanceStep, draw
       );
     }
 
-    // Bind Kazali / Typhon N1 & Early Summoner controls
     container.querySelectorAll('[data-kaz-role]').forEach((sel) => {
       sel.onchange = () => { kazaliAssignments[Number(sel.dataset.kazRole)] = sel.value; };
     });
     container.querySelector('#n-evil-n1-apply')?.addEventListener('click', () => {
-      const seat = state.seats[step.seatIndex];
       const nonTravCount = state.seats.filter((x) => !x.isTraveller).length;
       const expected = getBaseDistribution(nonTravCount).minion + (step.slotId === 'lordoftyphon' ? 1 : 0);
       if (pickedSeatIndices.length !== expected) {
@@ -615,13 +611,36 @@ function renderNightScreen(root) {
       }
       store.commit((d) => {
         const curStepIdx = d.nightState.stepIndex;
-        for (const sIdx of pickedSeatIndices) {
+
+        if (step.slotId === 'kazali') {
+          // Apply Kazali/Bounty Hunter jinx if Bounty Hunter is among converted players
+          const bhConverted = pickedSeatIndices.some((sIdx) => d.seats[sIdx]?.trueCharacterId === 'bountyhunter');
+          if (bhConverted) {
+            for (const x of d.seats) {
+              if (x.bountyHunterEvil) {
+                x.alignment = 'good';
+                x.bountyHunterEvil = false;
+                x.needsBountyHunterEvilWake = false;
+              }
+            }
+            d.nightState.queue = d.nightState.queue.filter((q) => q.slotId !== 'bountyhunter_evil');
+          }
+        }
+
+        // Convert selected players, schedule their N1 Minion ability (if any), and insert immediate followup wakes
+        for (const sIdx of [...pickedSeatIndices].reverse()) {
           const target = d.seats[sIdx];
           const minionId = kazaliAssignments[sIdx] || d.script.charIds.find((id) => getCharDef(d.script, id)?.team === 'minion') || 'poisoner';
           applyAlignmentChange(d, target, 'evil', { sourceChar: step.slotId });
           const res = applyCharacterChange(d, target, minionId, { sourceChar: step.slotId });
           if (res.ok && !res.silentConversion) {
             const mDef = getCharDef(d.script, minionId);
+            const alreadyScheduled = d.nightState.queue.some(
+              (q, qi) => qi > curStepIdx && q.type === 'wake' && q.slotId === minionId && q.seatIndex === sIdx
+            );
+            if (!alreadyScheduled && minionId !== 'marionette') {
+              scheduleGainedAbilityStep(d, curStepIdx, minionId, sIdx);
+            }
             insertFollowUpSubstep(d, curStepIdx, {
               type: 'followup',
               slotId: `${step.slotId}_m_${sIdx}`,
@@ -631,16 +650,6 @@ function renderNightScreen(root) {
               nightcardPayload: { title: 'YOU ARE', charId: minionId, alignment: 'evil', subtitle: `Evil ${mDef?.name}`, abilityText: mDef?.ability || '' }
             });
           }
-        }
-        if (step.slotId === 'kazali') {
-          for (const x of d.seats) {
-            if (x.bountyHunterEvil && !d.seats.some((b) => b.trueCharacterId === 'bountyhunter')) {
-              x.alignment = 'good';
-              x.bountyHunterEvil = false;
-              x.needsBountyHunterEvilWake = false;
-            }
-          }
-          d.nightState.queue = buildNightQueue(d);
         }
         recomputeAuras(d);
       });
@@ -1290,7 +1299,7 @@ function renderFabledStepHtml(state, step, selectedInfoVal) {
   `;
 }
 
-function bindFabledStepHandlers(container, state, step, selectedInfoVal, setInfoVal, advanceStep, draw) {
+function bindFabledStepHandlers(container, state, step, selectedInfoVal, setInfoVal) {
   container.querySelectorAll('[data-sc-wake]').forEach((b) => {
     b.onclick = () => {
       const scId = state.specialState?.stormcaughtCharId;
@@ -1299,7 +1308,7 @@ function bindFabledStepHandlers(container, state, step, selectedInfoVal, setInfo
         title: 'STORM CATCHER',
         charId: scId || 'stormcatcher',
         subtitle: holders.length ? holders.map((h) => h.name).join(', ') : 'Not in Play'
-      }], { stripRoleForTor: false }, () => draw());
+      }], { stripRoleForTor: false });
     };
   });
   container.querySelectorAll('[data-fab-duchess]').forEach((b) => {
@@ -1310,7 +1319,7 @@ function bindFabledStepHandlers(container, state, step, selectedInfoVal, setInfo
       title: 'DUCHESS VISITORS',
       charId: 'duchess',
       subtitle: `${selectedInfoVal || '0'} Evil Visitor(s)`
-    }], { stripRoleForTor: false }, () => draw());
+    }], { stripRoleForTor: false });
   });
   container.querySelectorAll('[data-fab-tog]').forEach((b) => {
     b.onclick = () => {
@@ -1322,7 +1331,7 @@ function bindFabledStepHandlers(container, state, step, selectedInfoVal, setInfo
         if (exists) seat.reminders = seat.reminders.filter((r) => !(r.text === rText && r.sourceChar === step.slotId));
         else seat.reminders.push({ uid: `fab_${idx}_${Date.now()}`, text: rText, sourceChar: step.slotId, expires: 'permanent', color: '#a855f7' });
       });
-      draw();
+      setInfoVal(selectedInfoVal);
     };
   });
 }
@@ -1579,7 +1588,6 @@ function renderStDecisionStepHtml(state, step, pickedSeatIndices, selectedCharId
     `;
   }
 
-  // Leviathan / Riot night-pick jinxes
   const prevIds = slot === 'leviathan' ? (state.nightState.leviathanPickedIds || []) : (state.nightState.riotPickedIds || []);
   return `
     <div class="card" style="background:#0a0d16;border-color:#ef4444;">
@@ -1595,7 +1603,7 @@ function renderStDecisionStepHtml(state, step, pickedSeatIndices, selectedCharId
   `;
 }
 
-function bindStDecisionHandlers(container, state, step, pickedSeatIndices, selectedCharId, kazaliAssignments, hatterDraft, setPicks, setChar, advanceStep, draw) {
+function bindStDecisionHandlers(container, state, step, pickedSeatIndices, selectedCharId, hatterDraft, setPicks, setChar, advanceStep, draw) {
   const slot = step.slotId;
 
   container.querySelector('#n-kill-tinker')?.addEventListener('click', () => {
@@ -1805,6 +1813,28 @@ function bindStDecisionHandlers(container, state, step, pickedSeatIndices, selec
         const sIdx = Number(sIdxStr);
         const target = d.seats[sIdx];
         if (!target) continue;
+
+        if (!legionSelected && newRoleId === 'lilmonsta') {
+          d.specialState.lilMonstaActive = true;
+          const fallbackMinion =
+            d.script.charIds.find((id) => getCharDef(d.script, id)?.team === 'minion' && !d.seats.some((x) => x.trueCharacterId === id)) ||
+            d.script.charIds.find((id) => getCharDef(d.script, id)?.team === 'minion') ||
+            'poisoner';
+          applyCharacterChange(d, target, fallbackMinion, { sourceChar: 'hatter' });
+          for (const x of d.seats) x.reminders = x.reminders.filter((r) => r.text !== 'Is The Demon');
+          target.reminders.push({ uid: `lm_hat_${Date.now()}`, text: 'Is The Demon', sourceChar: 'lilmonsta', expires: 'permanent', color: '#ef4444' });
+          const mDef = getCharDef(d.script, fallbackMinion);
+          insertFollowUpSubstep(d, curIdx, {
+            type: 'followup',
+            slotId: `hatter_w_${sIdx}`,
+            seatIndex: sIdx,
+            title: `Wake ${target.name} (Hatter -> Lil' Monsta / ${mDef?.name})`,
+            reminderText: `Inform ${target.name} Lil' Monsta is in play & they are now ${mDef?.name} babysitting Lil' Monsta.`,
+            nightcardPayload: { title: 'YOU ARE', charId: fallbackMinion, alignment: 'evil', subtitle: `${mDef?.name} (Babysitting Lil' Monsta)`, abilityText: mDef?.ability || '' }
+          });
+          continue;
+        }
+
         const finalId = legionSelected ? 'legion' : newRoleId;
         if (target.trueCharacterId !== finalId) {
           const res = applyCharacterChange(d, target, finalId, { sourceChar: 'hatter' });
@@ -1956,7 +1986,7 @@ function renderEvilSetupDemonN1Html(state, step, seat, isTyphon, pickedSeatIndic
   `;
 }
 
-function renderSummonerEarlyNightHtml(state, step, seat, isAlchSummoner, pickedSeatIndices, selectedCharId) {
+function renderSummonerEarlyNightHtml(state, step, seat, isAlchSummoner) {
   return `
     <div class="card" style="background:#0a0d16;border-color:#ef4444;">
       <span class="pill pill-evil">Summoner — Night ${state.nightNumber}</span>
@@ -2198,7 +2228,6 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedI
   const slot = step.slotId;
   const onDone = opts.onDone || (() => {});
 
-  // Check single-target Mayor bounce before synchronous commit for direct night kills
   const killRoles = new Set(['lycanthrope', 'ojo', 'imp', 'zombuul', 'fanggu', 'nodashii', 'vortox', 'lordoftyphon', 'vigormortis', 'kazali']);
   if (killRoles.has(slot) && actor && hasAbility(s, actor, slot) && !s.nightState.demonNoKillTonight && !isPrincessBlockingDemonKill(s)) {
     const cause = slot === 'lycanthrope' ? 'lycanthrope' : slot === 'ojo' ? 'ojo' : 'demon';
@@ -2491,7 +2520,6 @@ function applyNightStepChoice(step, pickedSeatIndices, selectedCharId, selectedI
       targets[0].reminders.push({ uid: `exo_${Date.now()}`, text: 'Chosen', sourceChar: 'exorcist', expires: 'next_night', color: '#3b82f6' });
       if (hasAbility(d, chooser, 'exorcist') && isDemonSeat(d, targets[0])) {
         d.nightState.demonNoKillTonight = true;
-        // Remove Demon's upcoming wake step (or convert Pukka's slot to non-waking delayed-kill resolution)
         for (let qi = d.nightState.queue.length - 1; qi > curStepIdx; qi--) {
           const qStep = d.nightState.queue[qi];
           if (qStep.type === 'wake' && !qStep.isSimulated && qStep.seatIndex === targets[0].seatIndex &&
