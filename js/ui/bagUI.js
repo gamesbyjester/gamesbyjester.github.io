@@ -479,68 +479,7 @@ wrap.className = 'scroll-screen';
 const draw = () => {
 const state = store.state;
 if (stage === 'tokens_list') {
-wrap.innerHTML = <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"> <h2 style="margin:0;">Real Bag — Tokens to Put in Bag</h2> <button id="rb-back" class="btn btn-ghost">← Bag Builder</button> </div> <div class="bag-team-grid"> ${physicalTokens.map((t) => { const def = getCharDef(state.script, t.id); return<div class="card" style="padding:8px;"><strong>
-e
-s
-c
-a
-p
-e
-H
-t
-m
-l
-(
-d
-e
-f
-?
-.
-n
-a
-m
-e
-∣
-∣
-t
-.
-i
-d
-)
-<
-/
-s
-t
-r
-o
-n
-g
->
-<
-b
-r
->
-<
-s
-m
-a
-l
-l
-c
-l
-a
-s
-s
-=
-"
-m
-u
-t
-e
-d
-"
->
-escapeHtml(def?.name∣∣t.id)</strong><br><smallclass="muted">
+wrap.innerHTML = <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"> <h2 style="margin:0;">Real Bag — Tokens to Put in Bag</h2> <button id="rb-back" class="btn btn-ghost">← Bag Builder</button> </div> <div class="bag-team-grid"> ${physicalTokens.map((t) => { const def = getCharDef(state.script, t.id); return<div class="card" style="padding:8px;"><strong>escapeHtml(def?.name∣∣t.id)</strong><br><smallclass="muted">escapeHtml(def?.name∣∣t.id)</strong><br><smallclass="muted">
 {escapeHtml(t.note || def?.team || '')}</small></div>; }).join('')} </div> <button id="rb-continue" class="btn btn-primary btn-lg" style="margin-top:14px;">Continue to Assign Pulled Tokens →</button> ;
 wrap.querySelector('#rb-back').onclick = () => navigate('bag');
 wrap.querySelector('#rb-continue').onclick = () => { stage = 'assign_seats'; draw(); };
