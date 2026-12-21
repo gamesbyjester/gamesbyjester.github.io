@@ -6,10 +6,16 @@ import {
   isActuallyAlive,
   registersAsAlive,
   hasAbility,
+  seatHasCharacterOrAbility,
+  isVoudonActive,
   checkNominationHooks,
   resolveVoteTally,
   resolveDayExecution,
   resolveSlayerShot,
+  resolveDamselGuess,
+  resolveAlsaahirGuess,
+  resolveKlutzPick,
+  applyHereticInversion,
   ferrymanRestoreVotes,
   matronSwapSeats,
   bigWigKillDefender,
@@ -31,6 +37,13 @@ export function registerDayAndVoteScreens() {
   registerScreen('day', renderDayScreen);
   registerScreen('vote', renderSwipeVoteScreen);
   registerScreen('reveal', renderGrimRevealScreen);
+}
+
+function resolveNominee(state, idx) {
+  if (idx === -1) {
+    return { seatIndex: -1, name: 'Storyteller', isStoryteller: true, isTraveller: false };
+  }
+  return state?.seats?.[idx] || null;
 }
 
 function stopTimerInterval() {
@@ -62,10 +75,11 @@ function renderDayScreen(root) {
     const s = store.state;
     const t = s.dayState.timers;
     const onBlock = s.dayState.currentOnBlock;
+    const onBlockNominee = onBlock ? resolveNominee(s, onBlock.seatIndex) : null;
     const aliveList = s.seats.filter((x) => registersAsAlive(x));
     const majority = Math.ceil(aliveList.length / 2);
     const ogClosed = isClosedEyesVotingActive(s);
-    const selectedNominee = nomTargetIdx != null ? s.seats[nomTargetIdx] : null;
+    const selectedNominee = nomTargetIdx != null ? resolveNominee(s, nomTargetIdx) : null;
     const isNomineeTraveller = Boolean(selectedNominee?.isTraveller);
 
     const neededText = onBlock
@@ -96,7 +110,7 @@ function renderDayScreen(root) {
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
             <div>
-              <strong>${ogClosed ? '🤫 Secret Voting (Organ Grinder)' : (onBlock ? (onBlock.tied ? `⚖ Tied at ${onBlock.votes}` : `🪓 On The Block: ${escapeHtml(s.seats[onBlock.seatIndex]?.name)} (${onBlock.votes} votes)`) : 'No One On The Block')}</strong>
+              <strong>${ogClosed ? '🤫 Secret Voting (Organ Grinder)' : (onBlock ? (onBlock.tied ? `⚖ Tied at ${onBlock.votes}` : `🪓 On The Block: ${escapeHtml(onBlockNominee?.name || 'Unknown')} (${onBlock.votes} votes)`) : 'No One On The Block')}</strong>
               <div class="muted" style="font-size:12px;">${ogClosed ? 'Vote tally hidden from players' : neededText}</div>
             </div>
             <button id="d-to-grim" class="btn btn-sm btn-ghost">← Grimoire</button>
@@ -114,6 +128,7 @@ function renderDayScreen(root) {
               </select>
               <select id="nom-target">
                 <option value="">Nominee (Red)...</option>
+                <option value="-1" ${nomTargetIdx === -1 ? 'selected' : ''}>🎭 Storyteller</option>
                 ${s.seats.map((x) => `<option value="${x.seatIndex}" ${nomTargetIdx === x.seatIndex ? 'selected' : ''}>${escapeHtml(x.name)}${x.isTraveller ? ' (Traveller)' : ''}</option>`).join('')}
               </select>
               <div style="display:flex;gap:6px;">
@@ -129,8 +144,9 @@ function renderDayScreen(root) {
             <div style="margin-top:8px;max-height:95px;overflow-y:auto;">
               ${s.dayState.nominationsToday.map((n) => `
                 <div style="font-size:12px;padding:3px 0;border-bottom:1px solid var(--border);">
-                  ${escapeHtml(s.seats[n.nominatorIdx]?.name)} → <strong>${escapeHtml(s.seats[n.nomineeIdx]?.name)}</strong>
+                  ${escapeHtml(s.seats[n.nominatorIdx]?.name)} → <strong>${escapeHtml(resolveNominee(s, n.nomineeIdx)?.name || 'Unknown')}</strong>
                   (${n.isExile ? 'Exile' : (ogClosed && !isPlayerMode ? `ST Secret: ${n.totalVotes}` : `${n.totalVotes} votes`)})
+                  ${!isPlayerMode && n.legionBlocked ? `<strong class="text-evil"> (Legion Blocked)</strong>` : ''}
                 </div>
               `).join('')}
             </div>
@@ -140,7 +156,7 @@ function renderDayScreen(root) {
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           ${!isPlayerMode ? `
             <button id="btn-end-day-exec" class="btn btn-evil btn-lg" style="flex:1;">
-              ${onBlock && !onBlock.tied ? `🪓 End Day & Execute ${escapeHtml(s.seats[onBlock.seatIndex]?.name)}` : '🌙 End Day (No Execution)'}
+              ${onBlock && !onBlock.tied ? `🪓 End Day & Execute ${escapeHtml(onBlockNominee?.name || 'Unknown')}` : '🌙 End Day (No Execution)'}
             </button>
             <button id="btn-begin-night-direct" class="btn btn-good">🌙 Night ${s.nightNumber + 1}</button>
             ${isFabledActive(s, 'ferryman') ? `<button id="btn-ferryman" class="btn btn-sm btn-warn">🪙 Ferryman Restore Votes</button>` : ''}
@@ -196,6 +212,18 @@ function renderDayScreen(root) {
         };
         nomGrim.appendChild(btn);
       });
+
+      const stBtn = document.createElement('button');
+      stBtn.className = `mini-seat ${nomTargetIdx === -1 ? 'selected-wrong' : ''}`;
+      stBtn.style.left = '50%';
+      stBtn.style.top = '50%';
+      stBtn.textContent = '🎭 ST';
+      stBtn.title = 'Nominate Storyteller (Atheist)';
+      stBtn.onclick = () => {
+        nomTargetIdx = -1;
+        draw();
+      };
+      nomGrim.appendChild(stBtn);
     }
 
     layout.querySelector('#nom-by').onchange = (e) => {
@@ -290,7 +318,8 @@ function renderDayScreen(root) {
     const launchVote = (isExile) => {
       if (nomByIdx === null || nomTargetIdx === null) return showToast('Select both Nominator and Nominee.');
       const nominator = s.seats[nomByIdx];
-      const nominee = s.seats[nomTargetIdx];
+      const nominee = resolveNominee(s, nomTargetIdx);
+      if (!nominator || !nominee) return showToast('Invalid Nominator or Nominee.');
 
       if (isExile) {
         if (!nominee.isTraveller) return showToast('Only Travellers can be exiled.');
@@ -301,25 +330,39 @@ function renderDayScreen(root) {
 
       stopTimerInterval();
       const wasRunning = s.dayState.timers.running;
+      const hookMsgs = [];
+      let endsDay = false;
+      let winRes = null;
+
       store.commit((d) => {
         d.dayState.timers.running = false;
-        if (isExile) d.seats[nominee.seatIndex].exileCalledToday = true;
-      });
-
-      const triggers = isExile ? [] : checkNominationHooks(store.state, nominator, nominee);
-      for (const trig of triggers) {
-        if (['WITCH_KILL', 'GOLEM_KILL', 'VIRGIN_EXECUTE', 'RIOT_INSTANT_EXEC'].includes(trig.type)) {
-          showToast(trig.message, 4500);
-          store.commit((d) => {
-            attemptKill(d, d.seats[trig.targetSeatIndex], { cause: trig.type === 'VIRGIN_EXECUTE' ? 'execution' : trig.type });
-          });
-          if (trig.endsDay) {
-            const win = checkWinConditions(store.state, { endOfDay: true });
-            if (win) return openEndGameModal(win);
-            return navigate('night');
+        const dNom = d.seats[nomByIdx];
+        const dTarget = resolveNominee(d, nomTargetIdx);
+        if (isExile && !dTarget.isStoryteller) {
+          dTarget.exileCalledToday = true;
+        }
+        const triggers = isExile ? [] : checkNominationHooks(d, dNom, dTarget);
+        for (const trig of triggers) {
+          hookMsgs.push(trig.message);
+          if (['WITCH_KILL', 'GOLEM_KILL', 'VIRGIN_EXECUTE', 'RIOT_INSTANT_EXEC'].includes(trig.type)) {
+            const k = attemptKill(d, d.seats[trig.targetSeatIndex], {
+              cause: trig.type === 'VIRGIN_EXECUTE' ? 'execution' : trig.type
+            });
+            for (const ev of k.events) {
+              if (ev.message) hookMsgs.push(ev.message);
+              if (ev.type === 'WIN_TRIGGER') winRes = { team: ev.team, reason: ev.reason, hereticFlipped: ev.hereticFlipped };
+            }
+            if (trig.endsDay) endsDay = true;
           }
         }
-      }
+        if (!winRes && hookMsgs.length > 0) {
+          winRes = checkWinConditions(d, { endOfDay: endsDay });
+        }
+      });
+
+      if (hookMsgs.length > 0) showToast(hookMsgs.join(' • '), 4800);
+      if (winRes) return openEndGameModal(winRes);
+      if (endsDay) return navigate('night');
 
       activeVoteContext = {
         nominatorIdx: nominator.seatIndex,
@@ -341,17 +384,17 @@ function renderDayScreen(root) {
       store.commit((d) => {
         const block = d.dayState.currentOnBlock;
         if (block && !block.tied) {
-          const nominee = d.seats[block.seatIndex];
+          const nominee = resolveNominee(d, block.seatIndex);
           const nominator = d.seats[block.nominatorIdx];
           const res = resolveDayExecution(d, nominee, nominator);
           execMsgs = res.outcomes.map((o) => o.message || o.reason).filter(Boolean);
           const winTrig = res.outcomes.find((o) => o.type === 'WIN_TRIGGER' || o.type === 'MASTERMIND_RESULT');
           if (winTrig) {
-            winRes = { team: winTrig.team || winTrig.winner, reason: winTrig.reason || 'Mastermind result.' };
+            winRes = { team: winTrig.team || winTrig.winner, reason: winTrig.reason || 'Mastermind result.', hereticFlipped: winTrig.hereticFlipped };
           }
         } else {
           const res = resolveDayExecution(d, null, null);
-          if (res.mastermindWinner) winRes = { team: res.mastermindWinner, reason: 'Mastermind day ended with no execution.' };
+          if (res.mastermindWinner) winRes = { team: res.mastermindWinner, reason: 'Mastermind day ended with no execution.', hereticFlipped: res.hereticFlipped };
         }
         expireReminders(d, 'dusk');
         for (const x of d.seats) {
@@ -405,18 +448,40 @@ function renderSwipeVoteScreen(root) {
   const s = store.state;
   if (!s || !activeVoteContext) return navigate('day');
   const { nominatorIdx, nomineeIdx, isExile, resumeTimerNeeded } = activeVoteContext;
-  const nominee = s.seats[nomineeIdx];
+  const nominee = resolveNominee(s, nomineeIdx);
+  if (!nominee) {
+    activeVoteContext = null;
+    return navigate('day');
+  }
   const n = s.seats.length;
 
   const orderIndices = [];
+  const startAnchor = nomineeIdx === -1 ? nominatorIdx : nomineeIdx;
   for (let offset = 1; offset <= n; offset++) {
-    orderIndices.push((nomineeIdx + offset) % n);
+    orderIndices.push((startAnchor + offset) % n);
   }
 
   let cursor = 0;
   const votesCollected = [];
   const screen = document.createElement('div');
   screen.className = 'swipe-vote-stage';
+
+  const getVoterEligibility = (voter) => {
+    const voudonOn = !isExile && isVoudonActive(store.state);
+    const apparentAlive = registersAsAlive(voter);
+    const isActiveBanshee = !isExile &&
+      seatHasCharacterOrAbility(store.state, voter, 'banshee') &&
+      (voter.reminders || []).some((r) => r.text === 'Has Ability') &&
+      hasAbility(store.state, voter, 'banshee');
+    const barredByVoudon = voudonOn && apparentAlive && voter.trueCharacterId !== 'voudon';
+    const barredNoGhostToken = !voudonOn && !isExile && !apparentAlive && !voter.hasGhostVote && !isActiveBanshee;
+    return {
+      isActiveBanshee,
+      barredByVoudon,
+      barredNoGhostToken,
+      cannotVote: barredByVoudon || barredNoGhostToken
+    };
+  };
 
   const recordVote = (count) => {
     votesCollected.push({ seatIndex: orderIndices[cursor], votes: count });
@@ -426,12 +491,21 @@ function renderSwipeVoteScreen(root) {
   };
 
   const finishVote = () => {
-    const tally = resolveVoteTally(store.state, nominee, votesCollected, isExile);
+    let tally = null;
+    let extraEvents = [];
+    let winRes = null;
 
     store.commit((d) => {
+      const targetNominee = resolveNominee(d, nomineeIdx);
+      tally = resolveVoteTally(d, targetNominee, votesCollected, isExile);
+
       if (isExile) {
-        if (tally.passedThreshold) {
-          attemptKill(d, d.seats[nomineeIdx], { cause: 'exile', skipHindu: true });
+        if (tally.passedThreshold && !targetNominee.isStoryteller) {
+          const k = attemptKill(d, d.seats[nomineeIdx], { cause: 'exile', skipHindu: true });
+          extraEvents = k.events || [];
+          const wt = extraEvents.find((e) => e.type === 'WIN_TRIGGER');
+          if (wt) winRes = { team: wt.team, reason: wt.reason, hereticFlipped: wt.hereticFlipped };
+          else winRes = checkWinConditions(d);
         }
       } else {
         const demonVoted = votesCollected.some((v) => v.votes > 0 && d.seats[v.seatIndex]?.alignment === 'evil');
@@ -442,7 +516,8 @@ function renderSwipeVoteScreen(root) {
           isExile: false,
           totalVotes: tally.totalVotes,
           demonVoted,
-          minionNominated: minionVoted
+          minionNominated: minionVoted,
+          legionBlocked: Boolean(tally.legionBlocked)
         });
         if (tally.passedThreshold) {
           const cur = d.dayState.currentOnBlock;
@@ -467,6 +542,14 @@ function renderSwipeVoteScreen(root) {
         : `Vote complete: ${tally.totalVotes} vote(s).`
       );
     }
+    for (const ev of extraEvents) {
+      if (ev.message) showToast(ev.message, 4200);
+    }
+    if (winRes) {
+      activeVoteContext = null;
+      navigate('day');
+      return openEndGameModal(winRes);
+    }
 
     const curS = store.state;
     const vizierActive = !isExile && tally.goodVoted && curS.seats.some((x) => x.trueCharacterId === 'vizier' && isActuallyAlive(x) && hasAbility(curS, x, 'vizier'));
@@ -479,9 +562,10 @@ function renderSwipeVoteScreen(root) {
       confirmPopup('Vizier Ability', `Good voted on ${nominee.name}! Does the Vizier force immediate execution?`, () => {
         let win = null;
         store.commit((d) => {
-          const res = resolveDayExecution(d, d.seats[nomineeIdx], d.seats[nominatorIdx]);
+          const targetNom = resolveNominee(d, nomineeIdx);
+          const res = resolveDayExecution(d, targetNom, d.seats[nominatorIdx]);
           const wt = res.outcomes.find((o) => o.type === 'WIN_TRIGGER');
-          if (wt) win = { team: wt.team, reason: wt.reason };
+          if (wt) win = { team: wt.team, reason: wt.reason, hereticFlipped: wt.hereticFlipped };
           else win = checkWinConditions(d, { endOfDay: true });
         });
         if (win) openEndGameModal(win);
@@ -502,14 +586,22 @@ function renderSwipeVoteScreen(root) {
     if (startY === 0) return;
     const dy = e.clientY - startY;
     startY = 0;
-    if (dy < -40) recordVote(1);
-    else if (dy > 40) recordVote(0);
+    const voter = store.state.seats[orderIndices[cursor]];
+    const elig = getVoterEligibility(voter);
+    if (dy < -40) {
+      if (elig.cannotVote) {
+        showToast(elig.barredByVoudon ? 'Voudon active: alive players cannot vote!' : `${voter.name} has no Ghost Vote token remaining!`);
+      } else {
+        recordVote(1);
+      }
+    } else if (dy > 40) {
+      recordVote(0);
+    }
   };
 
   const draw = () => {
     const voter = store.state.seats[orderIndices[cursor]];
-    const isBansheeDouble = !isExile && voter.trueCharacterId === 'banshee' &&
-      (voter.reminders || []).some((r) => r.text === 'Has Ability') && hasAbility(store.state, voter, 'banshee');
+    const elig = getVoterEligibility(voter);
 
     screen.innerHTML = `
       <div style="display:flex;justify-content:space-between;width:100%;align-items:center;">
@@ -518,18 +610,18 @@ function renderSwipeVoteScreen(root) {
       </div>
 
       <div id="sv-card" class="swipe-card">
-        <div class="muted" style="font-size:12px;">Swipe UP anywhere to Vote • Swipe DOWN anywhere to Skip</div>
+        <div class="muted" style="font-size:12px;">${elig.cannotVote ? 'Swipe DOWN or tap Skip (Cannot Vote)' : 'Swipe UP anywhere to Vote • Swipe DOWN anywhere to Skip'}</div>
         <h1 style="margin:4px 0;">${escapeHtml(voter.name)}</h1>
         <div>
           ${!registersAsAlive(voter)
             ? (voter.hasGhostVote ? '<span class="pill pill-good">Dead (Has Ghost Vote)</span>' : '<span class="pill pill-evil">Dead (No Ghost Vote)</span>')
             : '<span class="pill pill-green">Alive</span>'}
-          ${isBansheeDouble ? '<span class="pill pill-accent">Banshee (0 / 1 / 2 Votes)</span>' : ''}
+          ${elig.isActiveBanshee ? '<span class="pill pill-accent">Banshee (0 / 1 / 2 Votes)</span>' : ''}
         </div>
         <div style="display:flex;gap:10px;margin-top:8px;">
           <button id="sv-btn-no" class="btn btn-ghost">↓ Skip (0)</button>
-          <button id="sv-btn-yes" class="btn btn-green">↑ Vote (1)</button>
-          ${isBansheeDouble ? `<button id="sv-btn-two" class="btn btn-primary">↑↑ Vote (2)</button>` : ''}
+          <button id="sv-btn-yes" class="btn btn-green" ${elig.cannotVote ? 'disabled' : ''}>${elig.cannotVote ? 'No Vote Available' : '↑ Vote (1)'}</button>
+          ${elig.isActiveBanshee && !elig.cannotVote ? `<button id="sv-btn-two" class="btn btn-primary">↑↑ Vote (2)</button>` : ''}
         </div>
       </div>
 
@@ -537,8 +629,12 @@ function renderSwipeVoteScreen(root) {
     `;
 
     screen.querySelector('#sv-btn-no').onclick = () => recordVote(0);
-    screen.querySelector('#sv-btn-yes').onclick = () => recordVote(1);
-    screen.querySelector('#sv-btn-two')?.addEventListener('click', () => recordVote(2));
+    screen.querySelector('#sv-btn-yes').onclick = () => {
+      if (!elig.cannotVote) recordVote(1);
+    };
+    screen.querySelector('#sv-btn-two')?.addEventListener('click', () => {
+      if (!elig.cannotVote) recordVote(2);
+    });
     screen.querySelector('#sv-cancel').onclick = () => { activeVoteContext = null; navigate('day'); };
   };
 
@@ -546,10 +642,13 @@ function renderSwipeVoteScreen(root) {
   root.appendChild(screen);
 }
 
-// Comprehensive Script-Filtered Day Event Logger (all Day-acting characters/Fabled/Loric!)
+// Comprehensive Script-Filtered Day Event Logger
 function openDayEventLoggerModal() {
   const s = store.state;
   let showAll = false;
+  let selectedType = null;
+  let selectedActor = s.seats[0]?.seatIndex ?? 0;
+  let selectedTarget = '';
 
   const ALL_DAY_EVENTS = [
     { id: 'slayer', role: 'slayer', label: 'Slayer Shot (Resolves Kill)' },
@@ -596,9 +695,42 @@ function openDayEventLoggerModal() {
       ...(s.script.charIds || []),
       ...(s.fabledIds || []),
       ...(s.loricIds || []),
-      ...s.seats.map((x) => x.trueCharacterId).filter(Boolean)
+      ...s.seats.map((x) => x.trueCharacterId).filter(Boolean),
+      ...s.seats.map((x) => x.boffinGrantedAbilityId).filter(Boolean)
     ]);
     const filtered = showAll ? ALL_DAY_EVENTS : ALL_DAY_EVENTS.filter((e) => !e.role || activeIds.has(e.role));
+    if (!selectedType || !filtered.some((e) => e.id === selectedType)) {
+      selectedType = filtered[0]?.id || 'note';
+    }
+
+    const flagLabels = {
+      gossip: 'Public Statement is TRUE (triggers night kill)',
+      alsaahir: 'Alsaahir guessed ALL Minions & Demons correctly (Good wins)',
+      cultleader: 'All Good players agreed to join the Cult (Cult Leader team wins)',
+      klutz: 'Target registers as Evil (e.g. Recluse / Faux Paw misregistration)'
+    };
+
+    const existingGuesses = s.dayState.jugglerGuesses || [];
+    const jugglerRowsHtml = selectedType === 'juggler' ? `
+      <div class="card" style="margin-top:8px;padding:8px;">
+        <small class="muted">Up to 5 Juggler Day-1 Guesses (Player → Character):</small>
+        ${Array.from({ length: 5 }, (_, i) => {
+          const prev = existingGuesses[i];
+          return `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px;">
+              <select id="jug-s-${i}" style="min-height:32px;padding:2px 6px;">
+                <option value="">-- Player #${i + 1} --</option>
+                ${s.seats.map((x) => `<option value="${x.seatIndex}" ${prev?.seatIndex === x.seatIndex ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('')}
+              </select>
+              <select id="jug-c-${i}" style="min-height:32px;padding:2px 6px;">
+                <option value="">-- Character --</option>
+                ${s.script.charIds.map((cid) => `<option value="${cid}" ${prev?.charId === cid ? 'selected' : ''}>${escapeHtml(getCharDef(s.script, cid)?.name || cid)}</option>`).join('')}
+              </select>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
 
     openModal({
       title: 'Log Day Event',
@@ -609,24 +741,28 @@ function openDayEventLoggerModal() {
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <select id="de-type">
-            ${filtered.map((e) => `<option value="${e.id}">${escapeHtml(e.label)}</option>`).join('')}
+            ${filtered.map((e) => `<option value="${e.id}" ${selectedType === e.id ? 'selected' : ''}>${escapeHtml(e.label)}</option>`).join('')}
           </select>
           <select id="de-seat">
-            ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}${s.mode === 'st' && x.trueCharacterId ? ` (${escapeHtml(getCharDef(s.script, x.trueCharacterId)?.name || '')})` : ''}</option>`).join('')}
+            ${s.seats.map((x) => `<option value="${x.seatIndex}" ${Number(selectedActor) === x.seatIndex ? 'selected' : ''}>${escapeHtml(x.name)}${s.mode === 'st' && x.trueCharacterId ? ` (${escapeHtml(getCharDef(s.script, x.trueCharacterId)?.name || '')})` : ''}</option>`).join('')}
           </select>
         </div>
         <select id="de-target" style="width:100%;margin-top:8px;">
           <option value="">-- Target Player (if applicable) --</option>
-          ${s.seats.map((x) => `<option value="${x.seatIndex}">${escapeHtml(x.name)}</option>`).join('')}
+          ${s.seats.map((x) => `<option value="${x.seatIndex}" ${String(selectedTarget) === String(x.seatIndex) ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('')}
         </select>
+        ${jugglerRowsHtml}
         <textarea id="de-txt" rows="3" placeholder="Details / statement..." style="width:100%;margin-top:8px;"></textarea>
         <label style="display:flex;align-items:center;gap:6px;margin-top:6px;">
-          <input id="de-flag" type="checkbox" style="min-height:auto;" /> Trigger / Statement True / Success
+          <input id="de-flag" type="checkbox" style="min-height:auto;" /> ${escapeHtml(flagLabels[selectedType] || 'Trigger / Statement True / Success')}
         </label>
       `,
       footerHtml: `<button id="de-save" class="btn btn-primary">Record &amp; Apply</button>`,
       onMount: (m) => {
         m.querySelector('#de-all').onchange = (e) => { showAll = e.target.checked; draw(); };
+        m.querySelector('#de-type').onchange = (e) => { selectedType = e.target.value; draw(); };
+        m.querySelector('#de-seat').onchange = (e) => { selectedActor = Number(e.target.value); };
+        m.querySelector('#de-target').onchange = (e) => { selectedTarget = e.target.value; };
         m.querySelector('#de-save').onclick = () => {
           const type = m.querySelector('#de-type').value;
           const seatIdx = Number(m.querySelector('#de-seat').value);
@@ -635,28 +771,99 @@ function openDayEventLoggerModal() {
           const txt = m.querySelector('#de-txt').value.trim();
           const flag = m.querySelector('#de-flag').checked;
 
+          if (['damsel', 'klutz', 'moonchild', 'slayer', 'psychopath', 'gangster', 'gunslinger', 'doomsayer', 'harpy', 'bigwig', 'matron'].includes(type) && tgtIdx == null) {
+            return showToast('Please select a Target Player for this event.');
+          }
+
+          const collectedGuesses = [];
+          if (type === 'juggler') {
+            for (let i = 0; i < 5; i++) {
+              const sVal = m.querySelector(`#jug-s-${i}`)?.value;
+              const cVal = m.querySelector(`#jug-c-${i}`)?.value;
+              if (sVal !== '' && sVal != null && cVal) {
+                collectedGuesses.push({ seatIndex: Number(sVal), charId: cVal });
+              }
+            }
+          }
+
           let winCheck = null;
+          const outMessages = [];
+
           store.commit((d) => {
             const actorSeat = d.seats[seatIdx];
             const targetSeat = tgtIdx != null ? d.seats[tgtIdx] : null;
 
-            if (type === 'yaggababble') d.nightState.yaggababblePhrasesToday += 1;
-            if (type === 'tinker') {
-              attemptKill(d, actorSeat, { cause: 'tinker' });
-              winCheck = checkWinConditions(d);
+            const collectKillEvents = (evList = []) => {
+              for (const ev of evList) {
+                if (ev.message) outMessages.push(ev.message);
+                if (ev.type === 'WIN_TRIGGER') {
+                  winCheck = { team: ev.team, reason: ev.reason, hereticFlipped: ev.hereticFlipped };
+                }
+              }
+            };
+
+            if (type === 'yaggababble') {
+              d.nightState.yaggababblePhrasesToday += 1;
+            } else if (type === 'gossip') {
+              d.nightState.gossipStatementTrue = Boolean(flag);
+              d.nightState.gossipStatementText = txt;
+              outMessages.push(flag ? 'Gossip statement marked TRUE — will kill tonight!' : 'Gossip statement logged as FALSE.');
+            } else if (type === 'juggler') {
+              d.dayState.jugglerGuesses = collectedGuesses;
+              outMessages.push(`Saved ${collectedGuesses.length} Juggler guess(es) for Night 2!`);
+            } else if (type === 'moonchild' && targetSeat) {
+              d.nightState.moonchildTargetSeat = targetSeat.seatIndex;
+              targetSeat.reminders.push({
+                uid: `moon_pick_${Date.now()}`,
+                text: 'Moonchild Pick',
+                sourceChar: 'moonchild',
+                expires: 'dawn',
+                color: '#ef4444'
+              });
+              outMessages.push(`Moonchild picked ${targetSeat.name} — resolves tonight!`);
+            } else if (type === 'klutz' && targetSeat) {
+              const res = resolveKlutzPick(d, actorSeat, targetSeat, { forceMisregisterEvil: flag });
+              collectKillEvents(res.events);
+            } else if (type === 'damsel' && targetSeat) {
+              const res = resolveDamselGuess(d, actorSeat, targetSeat);
+              collectKillEvents(res.events);
+            } else if (type === 'alsaahir') {
+              const res = resolveAlsaahirGuess(d, actorSeat, { isCorrect: flag });
+              collectKillEvents(res.events);
+            } else if (type === 'cultleader') {
+              const active = seatHasCharacterOrAbility(d, actorSeat, 'cultleader') && hasAbility(d, actorSeat, 'cultleader');
+              if (!active) {
+                outMessages.push(`${actorSeat.name} is droisoned — Cult Leader vote has no effect!`);
+              } else if (flag) {
+                const win = applyHereticInversion(d, {
+                  team: actorSeat.alignment,
+                  reason: `Cult Leader (${actorSeat.name}) united all Good players in their cult!`
+                });
+                winCheck = win;
+                outMessages.push(`Cult Leader wins for ${win.team.toUpperCase()}!`);
+              } else {
+                outMessages.push('Cult vote failed — game continues.');
+              }
+            } else if (type === 'tinker') {
+              const k = attemptKill(d, actorSeat, { cause: 'tinker' });
+              collectKillEvents(k.events);
+              if (!winCheck) winCheck = checkWinConditions(d);
             } else if (type === 'slayer' && targetSeat) {
               const res = resolveSlayerShot(d, actorSeat, targetSeat);
-              res.events.forEach((ev) => showToast(ev.message));
-              winCheck = checkWinConditions(d);
-            } else if ((type === 'psychopath' || type === 'gangster' || type === 'gunslinger' || type === 'doomsayer' || type === 'harpy') && targetSeat) {
-              attemptKill(d, targetSeat, { cause: type, sourceSeat: actorSeat });
-              winCheck = checkWinConditions(d);
+              collectKillEvents(res.events);
+              if (!winCheck) winCheck = checkWinConditions(d);
+            } else if (['psychopath', 'gangster', 'gunslinger', 'doomsayer', 'harpy'].includes(type) && targetSeat) {
+              const k = attemptKill(d, targetSeat, { cause: type, sourceSeat: actorSeat });
+              collectKillEvents(k.events);
+              if (!winCheck) winCheck = checkWinConditions(d);
             } else if (type === 'mutant' || type === 'cerenovus') {
-              resolveDayExecution(d, actorSeat, actorSeat);
-              winCheck = checkWinConditions(d);
+              const res = resolveDayExecution(d, actorSeat, actorSeat);
+              collectKillEvents(res.outcomes);
+              if (!winCheck) winCheck = checkWinConditions(d);
             } else if (type === 'bigwig' && targetSeat) {
-              bigWigKillDefender(d, targetSeat);
-              winCheck = checkWinConditions(d);
+              const k = bigWigKillDefender(d, targetSeat);
+              collectKillEvents(k.events);
+              if (!winCheck) winCheck = checkWinConditions(d);
             } else if (type === 'matron' && targetSeat) {
               matronSwapSeats(d, seatIdx, tgtIdx);
             } else if (type === 'goblin') {
@@ -673,11 +880,13 @@ function openDayEventLoggerModal() {
               actorSeat.reminders.push({ uid: `${type}_${Date.now()}`, text: label, sourceChar: type, expires: 'permanent', color: '#3b82f6' });
             }
 
-            const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${actorSeat?.name}${targetSeat ? ` -> ${targetSeat.name}` : ''}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
+            const summary = `[D${d.dayNumber} ${type.toUpperCase()}] ${actorSeat?.name}${targetSeat ? ` -> ${targetSeat.name}` : ''}${type === 'juggler' ? ` (${collectedGuesses.length} guesses)` : ''}: ${txt}${flag ? ' (TRUE/HIT)' : ''}`;
             d.dayState.dayEvents.push(summary);
             logTimeline(d, { phaseLabel: `Day ${d.dayNumber}`, seatIndex: seatIdx, kind: 'day_action', text: summary });
           });
+
           closeModal();
+          if (outMessages.length) showToast(outMessages.join(' • '), 4500);
           if (winCheck) openEndGameModal(winCheck);
           else navigate('day');
         };

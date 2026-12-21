@@ -7,13 +7,13 @@ import {
   isDroisoned,
   isUnawareEvil,
   isDemonSeat,
+  isOnceAbilitySpent,
   hasJinx,
   isFabledActive,
   isLoricActive,
   getSeatAbilities,
   seatHasCharacterOrAbility,
   getPossibleRegistrations,
-  getAliveNeighbors,
   getRegistersAliveTotal
 } from './engine.js';
 
@@ -21,6 +21,7 @@ export const NIGHT_ACTION_SPEC = {
   // Gained / Character-Pick Roles
   alchemist: { pickPlayers: 0, pickChar: 'minion', hasInfo: false, gainedAbilityCard: true, choiceCardPrompt: null },
   philosopher: { pickPlayers: 0, pickChar: 'good', hasInfo: false, gainedAbilityCard: true, choiceCardPrompt: 'Choose a Good character (or skip)' },
+  boffin: { pickPlayers: 0, pickChar: 'good', hasInfo: false, choiceCardPrompt: null },
   courtier: { pickPlayers: 0, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: 'Choose a character (or skip)' },
   ojo: { pickPlayers: 0, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: 'Choose a character to die' },
   engineer: { pickPlayers: 0, pickChar: 'evil', hasInfo: false, choiceCardPrompt: 'Choose new Minions or Demon (or skip)' },
@@ -51,7 +52,7 @@ export const NIGHT_ACTION_SPEC = {
   wizard: { pickPlayers: 0, textPrompt: 'Wizard Card / Effect', hasInfo: false },
   duchess: { pickPlayers: 0, numberRange: [0, 3], hasInfo: false },
 
-  // Direct ST Seat Picks
+  // Direct ST Seat Picks / Status Panels
   noble: { pickPlayers: 3, hasInfo: false, reminderOnPick: 'Know' },
   knight: { pickPlayers: 2, hasInfo: false, useHints: true, reminderOnPick: 'Know' },
   steward: { pickPlayers: 1, hasInfo: false, useHints: true, reminderOnPick: 'Know' },
@@ -61,6 +62,8 @@ export const NIGHT_ACTION_SPEC = {
   highpriestess: { pickPlayers: 1, hasInfo: false },
   king: { pickPlayers: 1, hasInfo: false, aliveOnly: true, showsTargetRole: true },
   lilmonsta: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: null },
+  pixie: { pickPlayers: 1, useHints: true, pickChar: 'townsfolk', hasInfo: false },
+  cultleader: { pickPlayers: 0, hasInfo: false },
 
   // Player Choice -> Info
   fortuneteller: { pickPlayers: 2, hasInfo: true, choiceCardPrompt: 'Choose 2 players' },
@@ -76,6 +79,7 @@ export const NIGHT_ACTION_SPEC = {
   summoner: { pickPlayers: 1, pickChar: 'demon', hasInfo: false, choiceCardPrompt: 'Choose a player and a Demon' },
 
   // Choice-Only (Mini-Grim ONLY)
+  sailor: { pickPlayers: 1, aliveOnly: true, hasInfo: false, choiceCardPrompt: 'Choose an alive player' },
   poisoner: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to poison' },
   monk: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player to protect (not yourself)' },
   innkeeper: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Choose 2 players to protect' },
@@ -92,6 +96,7 @@ export const NIGHT_ACTION_SPEC = {
   professor: { pickPlayers: 1, deadOnly: true, hasInfo: false, choiceCardPrompt: 'Choose a dead player (or skip)' },
   assassin: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to assassinate (or skip)' },
   godfather: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
+  gossip: { pickPlayers: 1, hasInfo: false },
   harpy: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Choose 2 players' },
   fearmonger: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player' },
   ogre: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player (not yourself)' },
@@ -109,7 +114,7 @@ export const NIGHT_ACTION_SPEC = {
   kazali: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose a player to die' },
   lleech: { pickPlayers: 1, hasInfo: false, choiceCardPrompt: 'Choose your Host / a player to die' },
   alhadikhia: { pickPlayers: 3, hasInfo: false, choiceCardPrompt: 'Choose 3 players (or skip)' },
-  barber: { pickPlayers: 2, hasInfo: false, choiceCardPrompt: 'Demon: choose 2 players to swap characters' },
+  barber: { pickPlayers: 2, minPicks: 0, hasInfo: false, choiceCardPrompt: 'Demon: choose 2 players to swap characters (or skip)' },
   bureaucrat: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player (not yourself)' },
   thief: { pickPlayers: 1, excludeSelf: true, hasInfo: false, choiceCardPrompt: 'Choose a player (not yourself)' },
   bonecollector: { pickPlayers: 1, deadOnly: true, hasInfo: false, choiceCardPrompt: 'Choose a dead player (or skip)' },
@@ -117,6 +122,17 @@ export const NIGHT_ACTION_SPEC = {
   barista: { pickPlayers: 1, booleanChoice: ['1: Sober & Healthy', '2: Acts Twice'], hasInfo: false, choiceCardPrompt: null },
   cacklejack: { pickPlayers: 1, pickChar: 'all_script', hasInfo: false, choiceCardPrompt: null }
 };
+
+const ONCE_NIGHT_ROLES = new Set([
+  'courtier', 'professor', 'bonecollector', 'assassin', 'huntsman', 'nightwatchman', 'seamstress', 'engineer'
+]);
+
+const NON_PADDING_SLOTS = new Set([
+  'poppygrower', 'tinker', 'damsel', 'snitch', 'legion', 'riot', 'leviathan',
+  'gossip', 'sweetheart', 'plaguedoctor', 'moonchild', 'hatter', 'barber', 'lilmonsta'
+]);
+
+const DEMON_JINX_NIGHT_PICKS = ['banshee', 'farmer', 'ravenkeeper', 'sage'];
 
 export function getSlotHolders(state, slotId) {
   const holders = [];
@@ -147,8 +163,10 @@ export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
   const ns = state.nightState;
   const def = getCharDef(state.script, slotId);
   if (def?.team === 'traveller') return true;
-  if (slotId === 'poppygrower' || slotId === 'tinker') return true;
+  if (NON_PADDING_SLOTS.has(slotId)) return true;
+
   if (!isFirstNight) {
+    if (slotId === 'grandmother') return true;
     if (slotId === 'undertaker' && (ns.executedAndDiedToday || []).length === 0) return true;
     if (slotId === 'godfather' && !ns.outsiderDiedToday) return true;
     if (slotId === 'zombuul' && ns.diedToday) return true;
@@ -159,15 +177,6 @@ export function isLogicallyImpossiblePad(state, slotId, isFirstNight) {
       const aliveCount = state.seats.filter((s) => registersAsAlive(s)).length;
       const levOrRiot = state.seats.some((s) => (s.trueCharacterId === 'leviathan' || s.trueCharacterId === 'riot') && isActuallyAlive(s));
       if (!(deadCount >= aliveCount || (levOrRiot && deadCount >= 1))) return true;
-    }
-    if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild'].includes(slotId)) {
-      const pending = state.seats.some((s) => s.pendingNightDeathTrigger && (s.pendingTriggerAbilities || [s.trueCharacterId]).includes(slotId));
-      if (!pending) return true;
-    }
-    if (['ravenkeeper', 'sage', 'farmer', 'banshee'].includes(slotId)) {
-      const levOrRiot = state.seats.some((s) => (s.trueCharacterId === 'leviathan' || s.trueCharacterId === 'riot') && isActuallyAlive(s));
-      const diedTonight = state.seats.some((s) => s.pendingNightDeathTrigger && (s.pendingTriggerAbilities || [s.trueCharacterId]).includes(slotId));
-      if (!levOrRiot && !diedTonight) return true;
     }
     if (slotId === 'choirboy' && !ns.kingKilledByDemonTonight) return true;
     if (slotId === 'bountyhunter' && !ns.bountyHunterKnownDied) {
@@ -186,6 +195,9 @@ export function buildNightQueue(state) {
   const wraithActive = state.seats.some((s) => s.trueCharacterId === 'wraith' && isActuallyAlive(s) && hasAbility(state, s));
 
   const dynamicExtraIds = new Set([...(state.fabledIds || []), ...(state.loricIds || [])]);
+  if (state.bagConfig?.lilMonstaActive || state.specialState?.lilMonstaActive) {
+    dynamicExtraIds.add('lilmonsta');
+  }
   for (const s of state.seats) {
     if (s.trueCharacterId && s.trueCharacterId !== 'unknown') dynamicExtraIds.add(s.trueCharacterId);
     if (s.perceivedCharacterId && s.perceivedCharacterId !== 'unknown') dynamicExtraIds.add(s.perceivedCharacterId);
@@ -229,6 +241,9 @@ export function buildNightQueue(state) {
   const poppyGrowerOn = state.seats.some((s) => s.trueCharacterId === 'poppygrower' && isActuallyAlive(s) && hasAbility(state, s));
   const torOn = isLoricActive(state, 'tor');
   const atheistOn = state.seats.some((s) => s.trueCharacterId === 'atheist' && isActuallyAlive(s));
+  const hasNightPickJinxChar = DEMON_JINX_NIGHT_PICKS.some(
+    (id) => (state.script?.charIds || []).includes(id) || state.seats.some((s) => seatHasCharacterOrAbility(state, s, id))
+  );
 
   for (const slotId of order) {
     if (slotId === 'dusk') {
@@ -263,6 +278,43 @@ export function buildNightQueue(state) {
         }
       }
 
+      if (!isFirst && state.seats.some((s) => s.trueCharacterId === 'leviathan' && isActuallyAlive(s)) && hasNightPickJinxChar) {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'leviathan',
+          seatIndex: null,
+          title: 'Leviathan Jinx — Choose 1 Alive Good Player',
+          reminderText: 'Leviathan night jinx: optionally choose 1 alive good player (different to previous nights) for Banshee/Farmer/Ravenkeeper/Sage.'
+        });
+      }
+
+      if (!isFirst && state.nightState?.cannibalLearnedJinxRole && state.nightState?.cannibalLearnedJinxSeat != null) {
+        const cSeat = state.seats[state.nightState.cannibalLearnedJinxSeat];
+        const jName = getCharDef(state.script, state.nightState.cannibalLearnedJinxRole)?.name || state.nightState.cannibalLearnedJinxRole;
+        if (cSeat && isActuallyAlive(cSeat)) {
+          queue.push({
+            type: 'st_decision',
+            slotId: 'cannibal_jinx',
+            seatIndex: cSeat.seatIndex,
+            title: `Cannibal Jinx — Wake ${cSeat.name}`,
+            reminderText: `Inform Cannibal (${cSeat.name}) that they gained the ${jName} ability.`
+          });
+        }
+      }
+
+      if (!isFirst && state.nightState?.cannibalJugglerActive && state.nightState?.cannibalLearnedJinxSeat != null) {
+        const cSeat = state.seats[state.nightState.cannibalLearnedJinxSeat];
+        if (cSeat && isActuallyAlive(cSeat)) {
+          queue.push({
+            type: 'st_decision',
+            slotId: 'cannibal_juggler',
+            seatIndex: cSeat.seatIndex,
+            title: `Cannibal / Juggler Jinx — Wake ${cSeat.name}`,
+            reminderText: `Show Cannibal (${cSeat.name}) how many Day 1 Juggler guesses were correct.`
+          });
+        }
+      }
+
       if (!isFirst && state.nightState.poppyGrowerDiedPendingEvilInfo && !atheistOn && !torOn && (!isTeensy || toymakerOn)) {
         queue.push({ type: 'minioninfo', slotId: 'minioninfo', title: 'Poppy Grower Died — Minion Info', reminderText: 'Minions (excluding Marionette) wake to learn each other & Demon.', wraithAlert: wraithActive });
         queue.push({ type: 'demoninfo', slotId: 'demoninfo', title: 'Poppy Grower Died — Demon Info', reminderText: 'Demon wakes to learn Minions.', wraithAlert: wraithActive });
@@ -273,6 +325,19 @@ export function buildNightQueue(state) {
     if (slotId === 'minioninfo') {
       if (isFirst && !atheistOn && !torOn && !poppyGrowerOn && (!isTeensy || toymakerOn)) {
         queue.push({ type: 'minioninfo', slotId: 'minioninfo', title: 'Minion Info', reminderText: 'Wake Minions (excluding Marionette) to learn each other & Demon (plus Magician/Damsel if applicable).', wraithAlert: wraithActive });
+      }
+      if (isFirst) {
+        for (const s of state.seats) {
+          if (s.needsBountyHunterEvilWake && s.alignment === 'evil') {
+            queue.push({
+              type: 'st_decision',
+              slotId: 'bountyhunter_evil',
+              seatIndex: s.seatIndex,
+              title: `Bounty Hunter Evil Townsfolk — ${s.name}`,
+              reminderText: `Wake ${s.name} and show them "YOU ARE EVIL".`
+            });
+          }
+        }
       }
       continue;
     }
@@ -297,10 +362,92 @@ export function buildNightQueue(state) {
       continue;
     }
 
+    // Special non-player-wake ST slots
+    if (slotId === 'lilmonsta') {
+      const lmActive = Boolean(
+        state.bagConfig?.lilMonstaActive ||
+        state.specialState?.lilMonstaActive ||
+        state.seats.some((s) => (s.reminders || []).some((r) => r.text === 'Is The Demon'))
+      );
+      if (lmActive) {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'lilmonsta',
+          seatIndex: null,
+          title: isFirst ? "Lil' Monsta — Choose Babysitter" : "Lil' Monsta — Babysitter & Night Kill",
+          reminderText: isFirst
+            ? "Minions wake together to choose who babysits Lil' Monsta tonight."
+            : "Minions choose who babysits Lil' Monsta tonight; Storyteller may also choose 1 player to die."
+        });
+      }
+      continue;
+    }
+
+    if (slotId === 'damsel') {
+      const damselPresent = getSlotHolders(state, 'damsel').length > 0 ||
+        state.seats.some((s) => seatHasCharacterOrAbility(state, s, 'damsel'));
+      if (!isFirst && damselPresent && state.nightState?.damselMinionsInformed === false && !poppyGrowerOn && !torOn) {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'damsel',
+          seatIndex: null,
+          title: 'Damsel Alert — Inform Minions',
+          reminderText: 'A Damsel entered play: wake Minions (excluding Marionette) to inform them a Damsel is in play.'
+        });
+      }
+      continue;
+    }
+
+    if (slotId === 'snitch') {
+      const snitchInPlay = getSlotHolders(state, 'snitch').some(({ seat }) => isActuallyAlive(seat));
+      if (isFirst && snitchInPlay && !atheistOn && !torOn && !poppyGrowerOn && (!isTeensy || toymakerOn)) {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'snitch',
+          seatIndex: null,
+          title: 'Snitch — Show 3 Bluffs to Each Minion',
+          reminderText: 'Assign & show 3 not-in-play bluffs to each eligible Minion (excluding Marionette).'
+        });
+      }
+      continue;
+    }
+
+    if (slotId === 'leviathan') {
+      // Handled pre-Dawn & on Dawn card so it doesn't appear after Dawn
+      continue;
+    }
+
     const holders = getSlotHolders(state, slotId);
+
+    if (slotId === 'moonchild') {
+      const pendingSeat = holders.find(({ seat }) =>
+        seat.pendingNightDeathTrigger && (seat.pendingTriggerAbilities || [seat.trueCharacterId]).includes('moonchild')
+      )?.seat;
+      const targetArmed = state.nightState?.moonchildTargetSeat != null;
+      if (!isFirst && (targetArmed || pendingSeat)) {
+        const armSeat = pendingSeat || (state.nightState.moonchildArmedSeat != null ? state.seats[state.nightState.moonchildArmedSeat] : null);
+        queue.push({
+          type: 'st_decision',
+          slotId: 'moonchild',
+          seatIndex: armSeat?.seatIndex ?? null,
+          title: `Storyteller Decision — Moonchild${armSeat ? ` (${armSeat.name})` : ''}`,
+          reminderText: targetArmed
+            ? `Moonchild chose ${state.seats[state.nightState.moonchildTargetSeat]?.name}. If Good, they die tonight.`
+            : 'If Moonchild publicly chose an alive Good player, kill them tonight (otherwise wait until Day).'
+        });
+      }
+      continue;
+    }
+
     const activeHolders = holders.filter(({ seat, isSimulated }) => {
       if (isUnawareEvil(seat) && !isSimulated) return false;
       if (slotId === 'poppygrower' || slotId === 'scarletwoman') return false;
+      if (slotId === 'grandmother') {
+        return isFirst ? isActuallyAlive(seat) : Boolean(seat.needsInitialGrandmotherWake && isActuallyAlive(seat));
+      }
+      if (ONCE_NIGHT_ROLES.has(slotId) && !isSimulated && isOnceAbilitySpent(seat, slotId)) {
+        return false;
+      }
       if (slotId === 'tinker') return !isFirst && isActuallyAlive(seat);
       if (slotId === 'godfather') {
         return (isFirst || Boolean(state.nightState.outsiderDiedToday)) && (isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability'));
@@ -315,8 +462,13 @@ export function buildNightQueue(state) {
         return state.nightNumber === 2 && (isActuallyAlive(seat) || (seat.reminders || []).some((r) => r.text === 'Has Ability'));
       }
       if (isSimulated) return isActuallyAlive(seat);
-      if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild', 'ravenkeeper', 'sage', 'farmer', 'banshee'].includes(slotId)) {
+      if (['sweetheart', 'barber', 'hatter', 'plaguedoctor', 'moonchild'].includes(slotId)) {
         return seat.pendingNightDeathTrigger && (seat.pendingTriggerAbilities || [seat.trueCharacterId]).includes(slotId);
+      }
+      if (['ravenkeeper', 'sage', 'farmer', 'banshee'].includes(slotId)) {
+        const levOrRiot = state.seats.some((s) => (s.trueCharacterId === 'leviathan' || s.trueCharacterId === 'riot') && isActuallyAlive(s));
+        const diedTonight = seat.pendingNightDeathTrigger && (seat.pendingTriggerAbilities || [seat.trueCharacterId]).includes(slotId);
+        return levOrRiot || diedTonight;
       }
       if (slotId === 'choirboy') {
         return isActuallyAlive(seat) && Boolean(state.nightState.kingKilledByDemonTonight);
@@ -338,12 +490,76 @@ export function buildNightQueue(state) {
     });
 
     if (activeHolders.length === 0) {
-      if (!isLogicallyImpossiblePad(state, slotId, isFirst)) {
+      if (holders.length === 0 && !isLogicallyImpossiblePad(state, slotId, isFirst)) {
         queue.push({
           type: 'pad',
           slotId,
           title: `Leave some time for ${def.name}`,
           reminderText: 'Pause briefly so players cannot meta whether this character is in play.'
+        });
+      }
+      continue;
+    }
+
+    if (slotId === 'legion') {
+      const simHolders = activeHolders.filter((h) => h.isSimulated);
+      const realLegion = activeHolders.some((h) => !h.isSimulated);
+      if (realLegion && !isFirst) {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'legion',
+          seatIndex: null,
+          title: 'Storyteller Decision — Legion Night Kills',
+          reminderText: 'Legion does not wake. Choose 0 or more players to die tonight.'
+        });
+      }
+      for (const { seat } of simHolders) {
+        queue.push({
+          type: 'wake',
+          slotId: 'legion',
+          seatIndex: seat.seatIndex,
+          isSimulated: true,
+          title: `Wake the Lunatic (Legion), ${seat.name}`,
+          reminderText: 'Lunatic thinks they are Legion.'
+        });
+      }
+      continue;
+    }
+
+    if (slotId === 'riot') {
+      if (!isFirst && hasNightPickJinxChar && activeHolders.some((h) => !h.isSimulated)) {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'riot',
+          seatIndex: null,
+          title: 'Riot Jinx — Choose 1 Alive Good Player',
+          reminderText: 'Riot night jinx: optionally choose 1 alive good player (different to previous nights) for Banshee/Farmer/Ravenkeeper/Sage.'
+        });
+      }
+      continue;
+    }
+
+    if (slotId === 'hatter') {
+      queue.push({
+        type: 'st_decision',
+        slotId: 'hatter',
+        seatIndex: null,
+        title: 'Hatter Tea Party — Evil Character Swap',
+        reminderText: 'Hatter died: wake living Minions & Demon to pick new Minion/Demon characters (or skip).'
+      });
+      continue;
+    }
+
+    if (slotId === 'barber') {
+      const livingDemon = state.seats.find((s) => isDemonSeat(state, s) && isActuallyAlive(s));
+      if (livingDemon) {
+        queue.push({
+          type: 'wake',
+          slotId: 'barber',
+          seatIndex: livingDemon.seatIndex,
+          isSimulated: false,
+          title: `Barber Swap — Wake Demon (${livingDemon.name})`,
+          reminderText: `Barber died: Demon (${livingDemon.name}) may choose 2 players (not another Demon) to swap characters.`
         });
       }
       continue;
@@ -379,7 +595,7 @@ export function buildNightQueue(state) {
         slotId: 'villageidiot',
         reminderText: 'Drunk',
         title: 'Mark 1 Village Idiot as "Drunk"',
-        description: 'Multiple Village Idiots in play: tap 1 to be the Drunk Village Idiot.'
+        description: 'Multiple Village Idiots in play: tap 1 Village Idiot to be the Drunk Village Idiot.'
       });
     }
 
@@ -391,6 +607,41 @@ export function buildNightQueue(state) {
           seatIndex: seat.seatIndex,
           title: `Storyteller Decision — Tinker (${seat.name})`,
           reminderText: `The Tinker does not wake. Decide whether ${seat.name} dies tonight.`
+        });
+        continue;
+      }
+
+      if (slotId === 'sweetheart') {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'sweetheart',
+          seatIndex: seat.seatIndex,
+          title: `Storyteller Decision — Sweetheart (${seat.name})`,
+          reminderText: `Sweetheart (${seat.name}) died. Choose 1 player to be permanently Drunk.`
+        });
+        continue;
+      }
+
+      if (slotId === 'plaguedoctor') {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'plaguedoctor',
+          seatIndex: seat.seatIndex,
+          title: `Storyteller Decision — Plague Doctor (${seat.name})`,
+          reminderText: `Plague Doctor (${seat.name}) died. Choose a Minion ability for the Storyteller (or apply jinx).`
+        });
+        continue;
+      }
+
+      if (slotId === 'gossip') {
+        queue.push({
+          type: 'st_decision',
+          slotId: 'gossip',
+          seatIndex: seat.seatIndex,
+          title: `Storyteller Decision — Gossip (${seat.name})`,
+          reminderText: state.nightState?.gossipStatementTrue
+            ? `Gossip statement was TRUE! Choose 1 player to die tonight.`
+            : `Gossip does not wake. If their public statement today was true, choose 1 player to die.`
         });
         continue;
       }
@@ -597,7 +848,15 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
   }
 
   if (roleId === 'chambermaid') {
-    const wokeNames = pickedSeats.filter((p) => p.wokeDueToOwnAbility).map((p) => p.name);
+    const upcomingMathSeatIndices = new Set(
+      (state.nightState?.queue || [])
+        .slice((state.nightState?.stepIndex ?? -1) + 1)
+        .filter((q) => q.type === 'wake' && !q.isSimulated && q.slotId === 'mathematician' && q.seatIndex != null)
+        .map((q) => q.seatIndex)
+    );
+    const wokeNames = pickedSeats
+      .filter((p) => p.wokeDueToOwnAbility || upcomingMathSeatIndices.has(p.seatIndex))
+      .map((p) => p.name);
     return makeNumericResult([wokeNames.length], 0, 2, (v) =>
       wokeNames.length ? `${v} because ${wokeNames.join(' & ')} woke tonight` : '0 because neither picked player woke tonight'
     );
@@ -744,6 +1003,10 @@ export function computeInfoOptions(state, seat, roleId, pickedSeats = []) {
     for (const s of state.seats) validSeatHints[s.seatIndex] = getPossibleRegistrations(state, s).alignments.has('good');
   } else if (roleId === 'lycanthrope') {
     for (const s of state.seats) validSeatHints[s.seatIndex] = registersAsAlive(s) && getPossibleRegistrations(state, s).alignments.has('good');
+  } else if (roleId === 'pixie') {
+    for (const s of state.seats) {
+      validSeatHints[s.seatIndex] = s.seatIndex !== seat.seatIndex && getPossibleRegistrations(state, s).teams.has('townsfolk');
+    }
   } else if (roleId === 'balloonist') {
     for (const s of state.seats) {
       const t = getCharDef(state.script, s.trueCharacterId)?.team;

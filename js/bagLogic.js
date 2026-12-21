@@ -142,7 +142,6 @@ export function validateBagSetup(state) {
   };
 }
 
-// Shuffle / Random Bag Generator (supports duplicatable roles like Village Idiot, Pope, Atheist, Legion)
 export function generateRandomBag(state) {
   const N = state.seats.filter((s) => !s.isTraveller).length;
   const pinned = new Set(state.bagConfig?.pinnedIds || []);
@@ -171,12 +170,12 @@ export function generateRandomBag(state) {
   }
 
   const base = getBaseDistribution(N);
-  let targetD = lilMonstaActive ? 0 : base.demon;
+  let targetD = (lilMonstaActive || state.bagConfig?.alchemistMinionId === 'summoner') ? 0 : base.demon;
   let targetM = lilMonstaActive ? base.minion + 1 : base.minion;
   let targetO = base.outsider;
 
   const currentD = [...chosen].filter((id) => getCharDef(state.script, id)?.team === 'demon').length;
-  if (!lilMonstaActive && !chosen.has('atheist') && !chosen.has('summoner') && currentD < targetD) {
+  if (!lilMonstaActive && !chosen.has('atheist') && !chosen.has('summoner') && state.bagConfig?.alchemistMinionId !== 'summoner' && currentD < targetD) {
     const d = pick(byTeam.demon, chosen);
     if (d) { counts[d] = 1; chosen.add(d); }
   }
@@ -186,8 +185,7 @@ export function generateRandomBag(state) {
   if (chosen.has('atheist')) { targetD = 0; targetM = 0; }
   if (chosen.has('legion')) {
     targetM = 0;
-    const legionCount = Math.max(Math.ceil(N * 0.55), N - 3);
-    counts.legion = legionCount;
+    counts.legion = Math.max(Math.ceil(N * 0.55), N - 3);
   }
 
   while ([...chosen].filter((id) => getCharDef(state.script, id)?.team === 'minion').length < targetM) {
@@ -223,7 +221,6 @@ export function generateRandomBag(state) {
 
   const totalSoFar = () => Object.values(counts).reduce((a, b) => a + b, 0);
 
-  // If Village Idiot was pinned or randomly chosen, allow 1..3 copies when slots permit
   const addTownsfolk = (t) => {
     if (!t) return;
     if (t === 'villageidiot' && !counts.villageidiot) {
@@ -263,21 +260,42 @@ export function generateRandomBag(state) {
 export function buildVirtualBagTokens(state) {
   const counts = state.bagConfig?.counts || {};
   const nonTravSeats = state.seats.filter((s) => !s.isTraveller);
+  const scriptChars = state.script?.charIds || [];
 
   const tokens = [];
-  let drunkQueue = [...(state.bagConfig?.drunkPerceivedIds || [])];
+  const drunkQueue = [...(state.bagConfig?.drunkPerceivedIds || [])];
+  const usedPerceived = new Set();
+
+  const pickUnusedTownsfolk = () => {
+    const unused = scriptChars.find(
+      (c) => getCharDef(state.script, c)?.team === 'townsfolk' && !(counts[c] > 0) && !usedPerceived.has(c)
+    );
+    if (unused) return unused;
+    return (
+      scriptChars.find((c) => getCharDef(state.script, c)?.team === 'townsfolk') ||
+      scriptChars.find((c) => getCharDef(state.script, c)?.team === 'outsider') ||
+      scriptChars[0] ||
+      'washerwoman'
+    );
+  };
 
   for (const [id, qty] of Object.entries(counts)) {
     if (id === 'lilmonsta') continue;
     for (let i = 0; i < qty; i++) {
       if (id === 'drunk') {
-        const fakeTf = drunkQueue.shift() || state.script.charIds.find((c) => getCharDef(state.script, c)?.team === 'townsfolk');
+        const fakeTf = drunkQueue.shift() || pickUnusedTownsfolk();
+        usedPerceived.add(fakeTf);
         tokens.push({ trueId: 'drunk', perceivedId: fakeTf, alignment: 'good' });
       } else if (id === 'lunatic') {
-        const fakeDemon = state.bagConfig?.lunaticDemonId || state.script.charIds.find((c) => getCharDef(state.script, c)?.team === 'demon');
+        const fakeDemon =
+          state.bagConfig?.lunaticDemonId ||
+          scriptChars.find((c) => getCharDef(state.script, c)?.team === 'demon') ||
+          scriptChars[0] ||
+          'imp';
         tokens.push({ trueId: 'lunatic', perceivedId: fakeDemon, alignment: 'good' });
       } else if (id === 'marionette') {
-        const fakeGood = state.bagConfig?.marionettePerceivedId || state.script.charIds.find((c) => getCharDef(state.script, c)?.team === 'townsfolk');
+        const fakeGood = state.bagConfig?.marionettePerceivedId || pickUnusedTownsfolk();
+        usedPerceived.add(fakeGood);
         tokens.push({ trueId: 'marionette', perceivedId: fakeGood, alignment: 'evil' });
       } else {
         const def = getCharDef(state.script, id);
@@ -287,13 +305,29 @@ export function buildVirtualBagTokens(state) {
     }
   }
 
+  // Bounty Hunter setup rule: 1 Townsfolk starts Evil (unless Kazali handles Minion picks first, or Spirit of Ivory blocks)
+  if ((counts.bountyhunter || 0) > 0 && !(counts.kazali > 0) && !isFabledActive(state, 'spiritofivory')) {
+    const tfIndices = tokens
+      .map((t, idx) => (getCharDef(state.script, t.trueId)?.team === 'townsfolk' && t.alignment === 'good' ? idx : -1))
+      .filter((i) => i >= 0);
+    if (tfIndices.length > 0) {
+      const pickIdx = tfIndices[Math.floor(Math.random() * tfIndices.length)];
+      tokens[pickIdx].alignment = 'evil';
+      tokens[pickIdx].bountyHunterEvil = true;
+    }
+  }
+
   for (let i = tokens.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [tokens[i], tokens[j]] = [tokens[j], tokens[i]];
   }
 
-  const marioIdx = tokens.findIndex((t) => t.trueId === 'marionette');
-  const demonIdx = tokens.findIndex((t) => getCharDef(state.script, t.trueId)?.team === 'demon');
+  const bagTokens = tokens.map((t, idx) => ({ ...t, dotId: idx }));
+
+  // Precompute valid seatAssignments preview / fallback check (for tests & Marionette adjacency)
+  const preview = [...tokens];
+  const marioIdx = preview.findIndex((t) => t.trueId === 'marionette');
+  const demonIdx = preview.findIndex((t) => getCharDef(state.script, t.trueId)?.team === 'demon');
   let needsMinionSwapFallback = false;
 
   if (marioIdx >= 0 && demonIdx >= 0 && nonTravSeats.length >= 3) {
@@ -301,10 +335,10 @@ export function buildVirtualBagTokens(state) {
     const cw = (demonIdx + 1) % n;
     const ccw = (demonIdx - 1 + n) % n;
     const isGoodTok = (t) => t && t.alignment === 'good';
-    if (isGoodTok(tokens[cw])) {
-      [tokens[marioIdx], tokens[cw]] = [tokens[cw], tokens[marioIdx]];
-    } else if (isGoodTok(tokens[ccw])) {
-      [tokens[marioIdx], tokens[ccw]] = [tokens[ccw], tokens[marioIdx]];
+    if (isGoodTok(preview[cw])) {
+      [preview[marioIdx], preview[cw]] = [preview[cw], preview[marioIdx]];
+    } else if (isGoodTok(preview[ccw])) {
+      [preview[marioIdx], preview[ccw]] = [preview[ccw], preview[marioIdx]];
     } else {
       needsMinionSwapFallback = true;
     }
@@ -312,10 +346,10 @@ export function buildVirtualBagTokens(state) {
 
   const seatAssignments = {};
   nonTravSeats.forEach((s, idx) => {
-    if (tokens[idx]) seatAssignments[s.seatIndex] = tokens[idx];
+    if (preview[idx]) seatAssignments[s.seatIndex] = preview[idx];
   });
 
-  return { nonTravSeats, seatAssignments, needsMinionSwapFallback };
+  return { nonTravSeats, bagTokens, seatAssignments, needsMinionSwapFallback };
 }
 
 export function getValidDemonBluffs(state) {

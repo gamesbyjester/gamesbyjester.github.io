@@ -1,4 +1,4 @@
-// Complete canonical Djinn Jinx registry (verified Dec 2026)
+// Complete canonical Djinn Jinx registry (including Cannibal/Golem & Boffin/Damsel)
 
 export function jinxPairKey(idA, idB) {
   const a = String(idA).toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -19,6 +19,7 @@ const RAW_JINX_LIST = [
   ['bountyhunter', 'kazali', 'If the Kazali turns the Bounty Hunter into a Minion, an evil Townsfolk is not created.', 'BH_KAZALI_NO_EVIL_TF'],
   ['bountyhunter', 'philosopher', 'If the Philosopher gains the Bounty Hunter ability, a Townsfolk might turn evil.', 'BH_PHILOSOPHER'],
   ['cannibal', 'butler', 'If the Cannibal gains the Butler ability, the Cannibal learns this.', 'CANNIBAL_LEARN_BUTLER'],
+  ['cannibal', 'golem', 'If the Cannibal gains the Golem ability, they learn this.', 'CANNIBAL_LEARN_GOLEM'],
   ['cannibal', 'juggler', 'If the Juggler guesses on their first day and dies by execution, tonight the living Cannibal learns how many guesses the Juggler got correct.', 'CANNIBAL_JUGGLER'],
   ['cannibal', 'princess', 'If the Cannibal nominated, executed, & killed the Princess today, the Demon doesn\'t kill tonight.', 'CANNIBAL_PRINCESS_NO_KILL'],
   ['cannibal', 'zealot', 'If the Cannibal gains the Zealot ability, the Cannibal learns this.', 'CANNIBAL_LEARN_ZEALOT'],
@@ -55,6 +56,7 @@ const RAW_JINX_LIST = [
 
   // Minions
   ['boffin', 'cultleader', 'If the Demon has the Cult Leader ability, they can\'t turn good due to this ability.', 'NO_TURN_GOOD'],
+  ['boffin', 'damsel', 'If the Demon has the Damsel ability, the Damsel is in play.', 'BOFFIN_DAMSEL_IN_PLAY'],
   ['boffin', 'drunk', 'The Demon cannot have the Drunk ability.', 'BOFFIN_FORBID'],
   ['boffin', 'goon', 'If the Demon has the Goon ability, they can\'t turn good due to this ability.', 'NO_TURN_GOOD'],
   ['boffin', 'heretic', 'The Demon cannot have the Heretic ability.', 'BOFFIN_FORBID'],

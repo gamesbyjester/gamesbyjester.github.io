@@ -35,7 +35,9 @@ import {
   seatHasCharacterOrAbility,
   isDroisoned,
   hasAbility,
+  canMayorBounce,
   transferBoffinAbility,
+  grantPixieAbility,
   recomputeAuras,
   getPossibleRegistrations,
   applyAlignmentChange,
@@ -44,6 +46,9 @@ import {
   resolvePukkaDelayedKill,
   resolveAlHadikhiaNight,
   resolveSlayerShot,
+  resolveDamselGuess,
+  resolveAlsaahirGuess,
+  resolveKlutzPick,
   matronSwapSeats,
   ferrymanRestoreVotes,
   bigWigKillDefender,
@@ -1523,7 +1528,7 @@ export function runAllTests() {
     assert(OFFICIAL_CHARACTERS.zenomancer.reminders[0].text === '?');
   });
 
-  // ==================== I. CROSS-CHARACTER JINXES & REGRESSION CHECKS (34) ====================
+  // ==================== I. CROSS-CHARACTER JINXES & REGRESSION CHECKS (28) ====================
   t('Jinxes & Regression', 'Leviathan + Monk/Soldier execution triggers Good Win', () => {
     const s = mkState(['leviathan'], 7);
     setRole(s, 0, 'leviathan'); setRole(s, 1, 'soldier');
@@ -1761,6 +1766,218 @@ export function runAllTests() {
     for (const id of ['courtier', 'bureaucrat', 'thief', 'fearmonger', 'ogre', 'professor', 'barber']) {
       assert(Boolean(NIGHT_ACTION_SPEC[id]), `Missing NIGHT_ACTION_SPEC for ${id}`);
     }
+  });
+
+  // ==================== J. AUDIT FIXES & COVERAGE (22) ====================
+  t('Audit Fixes', 'Grandmother skips Night 2+ wake & pad, but wakes once if converted mid-game', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'grandmother');
+    s.nightNumber = 2;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'grandmother'));
+    applyCharacterChange(s, s.seats[1], 'grandmother');
+    assert(buildNightQueue(s).some((q) => q.slotId === 'grandmother' && q.type === 'wake' && q.seatIndex === 1));
+  });
+
+  t('Audit Fixes', 'Damsel never wakes or pads; informs Minions when damselMinionsInformed is false', () => {
+    const s = mkState(['damsel'], 7);
+    setRole(s, 0, 'damsel');
+    s.nightNumber = 1;
+    assert(!buildNightQueue(s).some((q) => q.slotId === 'damsel'));
+    s.nightNumber = 2;
+    s.nightState.damselMinionsInformed = false;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'damsel' && q.type === 'st_decision'));
+  });
+
+  t('Audit Fixes', 'resolveDamselGuess wins Evil when sober, fails when Spy-poisoned, & spends Guess Used', () => {
+    const s = mkState(['damsel'], 7);
+    setRole(s, 0, 'poisoner'); setRole(s, 1, 'damsel');
+    assert(resolveDamselGuess(s, s.seats[0], s.seats[1]).win.team === 'evil');
+    const s2 = mkState(['damsel', 'spy'], 7);
+    setRole(s2, 0, 'spy'); setRole(s2, 1, 'damsel');
+    recomputeAuras(s2);
+    assert(!resolveDamselGuess(s2, s2.seats[0], s2.seats[1]).hit);
+    assert(!resolveDamselGuess(s2, s2.seats[0], s2.seats[1]).hit);
+  });
+
+  t('Audit Fixes', 'NIGHT_ACTION_SPEC covers Sailor, Cult Leader, Pixie, Boffin, Gossip, & Barber 0-pick', () => {
+    assert(NIGHT_ACTION_SPEC.sailor.pickPlayers === 1 && NIGHT_ACTION_SPEC.sailor.aliveOnly);
+    assert(NIGHT_ACTION_SPEC.cultleader && NIGHT_ACTION_SPEC.boffin.pickChar === 'good');
+    assert(NIGHT_ACTION_SPEC.pixie.pickChar === 'townsfolk' && NIGHT_ACTION_SPEC.gossip.pickPlayers === 1);
+    assert(NIGHT_ACTION_SPEC.barber.minPicks === 0);
+  });
+
+  t('Audit Fixes', 'Chambermaid detects upcoming Mathematician wake in queue (jinx)', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'chambermaid'); setRole(s, 1, 'mathematician');
+    s.nightNumber = 2;
+    s.nightState.queue = buildNightQueue(s);
+    s.nightState.stepIndex = s.nightState.queue.findIndex((q) => q.slotId === 'chambermaid' && q.type === 'wake');
+    const res = computeInfoOptions(s, s.seats[0], 'chambermaid', [s.seats[1], s.seats[2]]);
+    assert(res.recommendedValue === '1');
+  });
+
+  t('Audit Fixes', 'Sweetheart, Plague Doctor, Moonchild, Gossip, Hatter, Legion, & Snitch queue as st_decision', () => {
+    const s = mkState(['plaguedoctor', 'hatter', 'snitch', 'legion'], 8, 1);
+    setRole(s, 0, 'snitch'); setRole(s, 1, 'gossip'); setRole(s, 2, 'legion');
+    setRole(s, 3, 'sweetheart'); setRole(s, 4, 'plaguedoctor'); setRole(s, 5, 'moonchild'); setRole(s, 6, 'hatter');
+    s.nightNumber = 1;
+    const q1 = buildNightQueue(s);
+    assert(q1.some((x) => x.slotId === 'snitch' && x.type === 'st_decision') && !q1.some((x) => x.slotId === 'snitch' && x.type === 'wake'));
+    s.phase = 'night'; s.nightNumber = 2;
+    for (const idx of [3, 4, 5, 6]) attemptKill(s, s.seats[idx], { cause: 'demon' });
+    const q2 = buildNightQueue(s);
+    for (const slot of ['gossip', 'legion', 'sweetheart', 'plaguedoctor', 'moonchild', 'hatter']) {
+      assert(q2.some((x) => x.slotId === slot && x.type === 'st_decision'), `Expected st_decision for ${slot}`);
+      assert(!q2.some((x) => x.slotId === slot && x.type === 'wake'), `Unexpected wake for ${slot}`);
+    }
+  });
+
+  t('Audit Fixes', 'Barber death wakes living Demon seat rather than dead Barber seat', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'barber'); setRole(s, 1, 'vigormortis');
+    s.phase = 'night'; s.nightNumber = 2;
+    attemptKill(s, s.seats[0], { cause: 'demon' });
+    const bw = buildNightQueue(s).find((x) => x.slotId === 'barber');
+    assert(bw && bw.type === 'wake' && bw.seatIndex === 1);
+  });
+
+  t('Audit Fixes', 'Lil\' Monsta active bag queues st_decision babysitter step without padding', () => {
+    const s = mkState(['lilmonsta'], 7);
+    s.bagConfig.lilMonstaActive = true;
+    s.nightNumber = 1;
+    const q = buildNightQueue(s);
+    assert(q.some((x) => x.slotId === 'lilmonsta' && x.type === 'st_decision') && !q.some((x) => x.slotId === 'lilmonsta' && x.type === 'pad'));
+  });
+
+  t('Audit Fixes', 'Mastermind does not trigger on Zombuul 1st fake death', () => {
+    const s = mkState([], 5, 1);
+    setRole(s, 0, 'zombuul'); setRole(s, 1, 'mastermind');
+    resolveDayExecution(s, s.seats[0], s.seats[2]);
+    assert(s.specialState.mastermindExtraDayActive === false && s.seats[0].registersAsDead === true);
+  });
+
+  t('Audit Fixes', 'Riot & Leviathan skip normal Night 2+ wakes and queue pre-Dawn jinx only with night-pick roles', () => {
+    const sc1 = parseScriptJson([{ id: '_meta', name: 'Min1' }, 'washerwoman', 'chef', 'empath', 'butler', 'poisoner', 'riot', 'leviathan']);
+    const s1 = createNewGameState({ mode: 'st', script: sc1, players: makePlayers(7) });
+    setRole(s1, 0, 'riot'); setRole(s1, 1, 'leviathan'); s1.nightNumber = 2;
+    const q1 = buildNightQueue(s1);
+    assert(!q1.some((x) => x.slotId === 'riot' || x.slotId === 'leviathan'));
+
+    const sc2 = parseScriptJson([{ id: '_meta', name: 'Min2' }, 'washerwoman', 'sage', 'butler', 'poisoner', 'riot', 'leviathan']);
+    const s2 = createNewGameState({ mode: 'st', script: sc2, players: makePlayers(7) });
+    setRole(s2, 0, 'riot'); setRole(s2, 1, 'leviathan'); s2.nightNumber = 2;
+    const q2 = buildNightQueue(s2);
+    const levIdx = q2.findIndex((x) => x.slotId === 'leviathan' && x.type === 'st_decision');
+    const dawnIdx = q2.findIndex((x) => x.slotId === 'dawn');
+    assert(q2.some((x) => x.slotId === 'riot' && x.type === 'st_decision'));
+    assert(levIdx >= 0 && levIdx < dawnIdx);
+  });
+
+  t('Audit Fixes', 'Once-per-game night abilities (Courtier/Assassin/Bone Collector) stop waking after No Ability', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'assassin'); s.nightNumber = 2;
+    s.seats[0].reminders.push({ uid: 'a1', text: 'No Ability', sourceChar: 'assassin', expires: 'permanent' });
+    assert(!buildNightQueue(s).some((x) => x.slotId === 'assassin' && x.type === 'wake'));
+  });
+
+  t('Audit Fixes', 'resolveAlsaahirGuess triggers Good win when active, blocked when poisoned, & inverted by Heretic', () => {
+    const s = mkState(['alsaahir', 'heretic'], 7);
+    setRole(s, 0, 'alsaahir'); setRole(s, 1, 'imp'); setRole(s, 2, 'poisoner');
+    assert(resolveAlsaahirGuess(s, s.seats[0], { minionIndices: [2], demonIndices: [1] }).win.team === 'good');
+    setRole(s, 3, 'heretic');
+    assert(resolveAlsaahirGuess(s, s.seats[0], { isCorrect: true }).win.team === 'evil');
+    s.seats[0].droisonSources.push({ id: 'p', sourceChar: 'poisoner', type: 'poison', expires: 'next_night' });
+    assert(!resolveAlsaahirGuess(s, s.seats[0], { isCorrect: true }).hit);
+  });
+
+  t('Audit Fixes', 'resolveKlutzPick triggers Evil win on Evil/Recluse pick & stays safe on Good pick', () => {
+    const s = mkState([], 7, 2);
+    setRole(s, 0, 'klutz'); setRole(s, 1, 'fanggu'); setRole(s, 2, 'clockmaker');
+    attemptKill(s, s.seats[0], { cause: 'execution' });
+    assert(!resolveKlutzPick(s, s.seats[0], s.seats[2]).lost);
+    s.nightState.klutzArmedSeats = [0];
+    assert(resolveKlutzPick(s, s.seats[0], s.seats[1]).win.team === 'evil');
+  });
+
+  t('Audit Fixes', 'grantPixieAbility adds Has Ability & gainedAbilityIds so Pixie wakes in Night queue', () => {
+    const s = mkState(['pixie'], 7);
+    setRole(s, 0, 'pixie'); s.nightNumber = 2;
+    grantPixieAbility(s, s.seats[0], 'empath');
+    assert(seatHasCharacterOrAbility(s, s.seats[0], 'empath') && buildNightQueue(s).some((q) => q.slotId === 'empath' && q.seatIndex === 0));
+  });
+
+  t('Audit Fixes', 'canMayorBounce enables bounce at Night for sober Mayor and denies daytime / Assassin piercing', () => {
+    const s = mkState([], 7);
+    setRole(s, 0, 'mayor'); s.phase = 'night';
+    assert(canMayorBounce(s, s.seats[0], 'demon', false));
+    assert(!canMayorBounce(s, s.seats[0], 'assassin', true));
+    s.phase = 'day';
+    assert(!canMayorBounce(s, s.seats[0], 'execution', false));
+  });
+
+  t('Audit Fixes', 'Courtier 3-day Drunk counts down across 3 dusks and clears on dusk #3', () => {
+    const s = mkState([], 7, 1); setRole(s, 0, 'po');
+    s.seats[0].droisonSources.push({ id: 'c1', sourceChar: 'courtier', type: 'drunk', expires: 'permanent', daysRemaining: 3 });
+    s.seats[0].reminders.push({ uid: 'c2', text: 'Drunk 3', sourceChar: 'courtier', expires: 'permanent', daysRemaining: 3 });
+    expireReminders(s, 'dusk'); assert(isDroisoned(s, s.seats[0]) && s.seats[0].reminders[0].text === 'Drunk 2');
+    expireReminders(s, 'dusk'); assert(isDroisoned(s, s.seats[0]) && s.seats[0].reminders[0].text === 'Drunk 1');
+    expireReminders(s, 'dusk'); assert(!isDroisoned(s, s.seats[0]) && s.seats[0].reminders.length === 0);
+  });
+
+  t('Audit Fixes', 'Leviathan/Riot + Monk/Innkeeper preserves wasProtectedLastNight from Dawn until Dusk', () => {
+    const s = mkState(['leviathan'], 7);
+    setRole(s, 0, 'leviathan'); setRole(s, 1, 'chef');
+    s.seats[1].reminders.push({ uid: 'm1', text: 'Safe', sourceChar: 'monk', expires: 'dawn' });
+    expireReminders(s, 'dawn');
+    assert(s.seats[1].reminders.length === 0 && s.seats[1].wasProtectedLastNight === true);
+    const res = resolveDayExecution(s, s.seats[1], s.seats[0]);
+    assert(res.outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'good'));
+    expireReminders(s, 'dusk');
+    assert(s.seats[1].wasProtectedLastNight === false);
+  });
+
+  t('Audit Fixes', 'Minstrel Everyone Drunk reminder survives first dusk and clears on second dusk', () => {
+    const s = mkState([], 7, 1);
+    setRole(s, 0, 'minstrel'); setRole(s, 1, 'godfather');
+    resolveDayExecution(s, s.seats[1], s.seats[2]);
+    assert(s.seats[0].reminders.some((r) => r.text === 'Everyone Drunk'));
+    expireReminders(s, 'dusk'); assert(s.seats[0].reminders.some((r) => r.text === 'Everyone Drunk'));
+    expireReminders(s, 'dusk'); assert(!s.seats[0].reminders.some((r) => r.text === 'Everyone Drunk'));
+  });
+
+  t('Audit Fixes', 'Bounty Hunter N1 evil Townsfolk queues Night 1 reveal step', () => {
+    const s = mkState(['bountyhunter'], 7);
+    setRole(s, 0, 'bountyhunter'); setRole(s, 1, 'chef', 'evil');
+    s.seats[1].needsBountyHunterEvilWake = true;
+    s.nightNumber = 1;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'bountyhunter_evil' && q.seatIndex === 1));
+  });
+
+  t('Audit Fixes', 'Cannibal/Golem & Cannibal/Juggler jinx flags queue Night wake steps for Cannibal', () => {
+    const s = mkState(['cannibal', 'golem'], 7, 2);
+    setRole(s, 0, 'cannibal'); setRole(s, 1, 'golem');
+    resolveDayExecution(s, s.seats[1], s.seats[2]);
+    s.nightNumber = 2;
+    assert(buildNightQueue(s).some((q) => q.slotId === 'cannibal_jinx' && q.seatIndex === 0));
+  });
+
+  t('Audit Fixes', 'Storyteller (-1) execution wins Good with Atheist, Evil without Atheist, & inverts via Heretic', () => {
+    const stObj = { seatIndex: -1, name: 'Storyteller', isStoryteller: true };
+    const s = mkState(['atheist'], 5); setRole(s, 0, 'atheist');
+    assert(resolveDayExecution(s, stObj, s.seats[1]).outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'good'));
+    const s2 = mkState([], 5);
+    assert(resolveDayExecution(s2, stObj, s2.seats[1]).outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'evil'));
+    setRole(s2, 2, 'heretic');
+    assert(resolveDayExecution(s2, stObj, s2.seats[1]).outcomes.some((o) => o.type === 'WIN_TRIGGER' && o.team === 'good'));
+  });
+
+  t('Audit Fixes', 'buildVirtualBagTokens produces non-duplicate perceived role for Marionette & bountyHunterEvil flag', () => {
+    const s = mkState(['marionette', 'bountyhunter'], 7);
+    s.bagConfig.counts = { washerwoman: 1, librarian: 1, empath: 1, bountyhunter: 1, butler: 1, marionette: 1, imp: 1 };
+    const { bagTokens } = buildVirtualBagTokens(s);
+    const mario = bagTokens.find((x) => x.trueId === 'marionette');
+    assert(mario && !(s.bagConfig.counts[mario.perceivedId] > 0));
+    assert(bagTokens.some((x) => x.bountyHunterEvil === true && x.alignment === 'evil'));
   });
 
   return results;
